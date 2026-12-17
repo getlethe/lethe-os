@@ -35,14 +35,14 @@
 
 <table>
   <tr>
-    <td width="33%" valign="top"><h3>🧅 Tor only</h3>The firewall drops everything except Tor (DHCP aside). DNS goes through Tor. A program that tries to go around it gets nothing.</td>
-    <td width="33%" valign="top"><h3>🫥 Leaves no trace</h3>Runs from RAM, no swap. Restart or Shut down erases the session, and pulling the stick wipes and powers off.</td>
-    <td width="33%" valign="top"><h3>🧱 Sealed-off apps</h3>Tor Browser, documents, media, pictures, office files and archives each run on a screen of their own and see only a few folders.</td>
+    <td width="33%" valign="top"><h3>Tor only</h3>The firewall drops everything except Tor (DHCP aside). DNS goes through Tor. A program that tries to go around it gets nothing.</td>
+    <td width="33%" valign="top"><h3>Leaves no trace</h3>Runs from RAM, no swap. Restart or Shut down erases the session, and pulling the stick wipes and powers off.</td>
+    <td width="33%" valign="top"><h3>Sealed-off apps</h3>Tor Browser, documents, media, pictures, office files and archives each run on a screen of their own and see only a few folders.</td>
   </tr>
   <tr>
-    <td valign="top"><h3>🗝️ Mnemosyne</h3>Optional encrypted vault for passwords, notes and Wi-Fi networks that survive a restart. Argon2id and XChaCha20-Poly1305.</td>
-    <td valign="top"><h3>🖐️ Hard to fool</h3>Turning off a protection needs both Shift keys or a held right mouse button. Programs cannot fake that.</td>
-    <td valign="top"><h3>🧰 Its own apps</h3>Files, Archives, Wi-Fi, Sound, Text Editor, Pictures, Screenshot, Metadata Cleaner and Settings, written for Lethe.</td>
+    <td valign="top"><h3>Mnemosyne</h3>Optional encrypted vault for passwords, notes and Wi-Fi networks that survive a restart. Argon2id and XChaCha20-Poly1305.</td>
+    <td valign="top"><h3>Hard to fool</h3>Turning off a protection needs both Shift keys or a held right mouse button. Programs cannot fake that.</td>
+    <td valign="top"><h3>Its own apps</h3>Files, Archives, Wi-Fi, Sound, Text Editor, Pictures, Screenshot, Metadata Cleaner and Settings, written for Lethe.</td>
   </tr>
 </table>
 
