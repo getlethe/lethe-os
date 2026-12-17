@@ -71,7 +71,7 @@ You need a USB stick (it is erased) and a computer. 8 GB of RAM is comfortable.
 
 **1. Get the image.** See [Build](#build). The result is `lethe-amd64.iso` and a `.sha256` file.
 
-**2. Write it to the stick.** On a Mac, open **Lethe Flasher**: pick the stick, confirm, type your password once. It writes, checks what it wrote, and closes itself. Or from a terminal:
+**2. Write it to the stick.** On Windows, double-click `scripts/windows/Flash Lethe.bat`: it lists only USB disks that are not your system disk, asks you to confirm, then writes and checks the image. On a Mac, open **Lethe Flasher**: pick the stick, confirm, type your password once. It writes, checks what it wrote, and closes itself. Or from a terminal:
 
     sudo /bin/sh scripts/flash.sh /dev/diskN
 
