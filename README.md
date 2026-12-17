@@ -14,6 +14,17 @@
   <img alt="Not audited" src="https://img.shields.io/badge/security_audit-none-lightgrey?style=flat-square">
 </p>
 
+<p align="center">
+  <a href="#what-you-get">Features</a> ·
+  <a href="#see-it">Screenshots</a> ·
+  <a href="#get-started">Get started</a> ·
+  <a href="#how-it-works">How it works</a> ·
+  <a href="#build">Build</a> ·
+  <a href="#the-details">Details</a> ·
+  <a href="#limits">Limits</a>
+</p>
+
+> [!IMPORTANT]
 > **Not audited.** Lethe is a young, independent project, built for everyday private use: browsing, documents and passwords that leave no trace. It has not had the years of outside review that [Tails](https://tails.net) has. If your safety depends on it, use Tails. See [Limits](#limits) and [What Lethe does not stop](#what-lethe-does-not-stop).
 
 <p align="center">
@@ -22,15 +33,20 @@
 
 ## What you get
 
-| | |
-|---|---|
-| **Tor only** | The firewall drops everything except Tor (DHCP aside). DNS goes through Tor. Programs that try to go around it get nothing. |
-| **Leaves no trace** | Runs from RAM, no swap. Restart or Shut down erases the session, and pulling the stick wipes and powers off. |
-| **Sealed-off programs** | Tor Browser, documents, media, pictures, office files and archives each run on a screen of their own and see only a few folders. |
-| **Its own apps** | Files, Archives, Wi-Fi, Sound, Text Editor, Pictures, Screenshot, Metadata Cleaner, Settings. |
-| **Mnemosyne** | Optional encrypted vault for passwords, notes and Wi-Fi networks that survive a restart. Argon2id and XChaCha20-Poly1305. |
-| **Hard to fool** | Turning off a protection needs both Shift keys or a held right mouse button. Programs cannot fake that. |
-| **Random hardware address** | The real MAC address is never sent. |
+<table>
+  <tr>
+    <td width="33%" valign="top"><h3>🧅 Tor only</h3>The firewall drops everything except Tor (DHCP aside). DNS goes through Tor. A program that tries to go around it gets nothing.</td>
+    <td width="33%" valign="top"><h3>🫥 Leaves no trace</h3>Runs from RAM, no swap. Restart or Shut down erases the session, and pulling the stick wipes and powers off.</td>
+    <td width="33%" valign="top"><h3>🧱 Sealed-off apps</h3>Tor Browser, documents, media, pictures, office files and archives each run on a screen of their own and see only a few folders.</td>
+  </tr>
+  <tr>
+    <td valign="top"><h3>🗝️ Mnemosyne</h3>Optional encrypted vault for passwords, notes and Wi-Fi networks that survive a restart. Argon2id and XChaCha20-Poly1305.</td>
+    <td valign="top"><h3>🖐️ Hard to fool</h3>Turning off a protection needs both Shift keys or a held right mouse button. Programs cannot fake that.</td>
+    <td valign="top"><h3>🧰 Its own apps</h3>Files, Archives, Wi-Fi, Sound, Text Editor, Pictures, Screenshot, Metadata Cleaner and Settings, written for Lethe.</td>
+  </tr>
+</table>
+
+## See it
 
 <table>
   <tr>
@@ -53,15 +69,34 @@
 
 You need a USB stick (it is erased) and a computer. 8 GB of RAM is comfortable.
 
-**1. Build or get the image.** See [Build](#build). The result is `lethe-amd64.iso` and a `.sha256` file.
+**1. Get the image.** See [Build](#build). The result is `lethe-amd64.iso` and a `.sha256` file.
 
 **2. Write it to the stick.** On a Mac, open **Lethe Flasher**: pick the stick, confirm, type your password once. It writes, checks what it wrote, and closes itself. Or from a terminal:
 
     sudo /bin/sh scripts/flash.sh /dev/diskN
 
-`diskN` is the stick, shown by `diskutil list external physical`. **This erases the whole stick.** On Linux use `dd` or balenaEtcher.
+`diskN` is the stick, shown by `diskutil list external physical`. On Linux use `dd` or balenaEtcher.
+
+> [!WARNING]
+> Writing the image **erases the whole stick.** Check the disk number twice.
 
 **3. Boot it.** Pick the stick in your computer's boot menu, then **Lethe** in Lethe's own menu. Laptop keyboard dead? Try the **keyboard fix** entry. If it won't start, turn Secure Boot off.
+
+## How it works
+
+```mermaid
+flowchart LR
+    S[USB stick] -->|read as needed| R[(RAM)]
+    R --> D[Desktop and apps]
+    D --> B[Sandboxed Tor Browser and viewers]
+    D --> F{{Firewall: drop all but Tor}}
+    B --> F
+    F --> T((Tor))
+    T --> N[Internet]
+    D -. optional .-> V[(Mnemosyne vault on the stick)]
+```
+
+Everything lives in RAM. The system is read from the stick as needed, and the only thing Lethe keeps on it is the Mnemosyne area, if you make an account. Restart and Shut down wipe RAM.
 
 ## Build
 
@@ -95,12 +130,20 @@ The image is written to the stick as described in [Get started](#get-started).
 - **Updates:** nothing updates itself. Rebuild to get security fixes. For a new
   Tor Browser release: `TB_VERSION=x.y.z ./build.sh`.
 
-## Lethe's own programs
+## The details
+
+Tap a heading to open it.
+
+<details>
+<summary><b>Lethe's own programs</b></summary>
 
 Files, Archives, Sound, Wi-Fi, Text Editor, Pictures, Screenshot (Print Screen key), Metadata Cleaner (over mat2),
 Lethe Settings (Tor address, privacy, bridges, sign-in page) and Mnemosyne.
 
-## Account
+</details>
+
+<details>
+<summary><b>Account</b></summary>
 
 At start-up Lethe offers to create an account: a name and a passphrase. It is kept,
 encrypted, on the stick until you delete it in Mnemosyne ("Delete account"). Logging in
@@ -108,25 +151,20 @@ restores your Wi-Fi and uses the same passphrase for the screen lock. You can co
 without logging in; then nothing saved is read. The account protects the saved data,
 not the computer.
 
-## Sandboxes
+</details>
+
+<details>
+<summary><b>Sandboxes</b></summary>
 
 Tor Browser, documents, media, pictures, office files, archives, Thunderbird, OnionShare
 and the sign-in page each run on a screen of their own and see only a few folders.
 Only Thunderbird, OnionShare and Tor Browser can reach Tor; the sign-in page browser
 reaches the network directly. To copy text in or out, use Lethe Settings, Privacy.
 
-## What Lethe does not stop
+</details>
 
-- **Someone who gets hold of the stick** can change the system on it. Only the first boot
-  stages are signed. Check a stick on a trusted computer with `scripts/verify-stick.sh`.
-- **A program that takes over your desktop session** can see your other windows, including
-  the sandbox windows, and what you type into them.
-- **Passphrases typed inside the session** (Mnemosyne, the vault) are visible to such a
-  program. The start-up screen is not: nothing of yours is running then.
-- **The build machine** (`build-vm/`) trusts anyone who can run programs as you on the Mac.
-- A release key (`scripts/sign.sh`) detects a swapped image, not a compromised build.
-
-## Mnemosyne: what survives a restart
+<details>
+<summary><b>Mnemosyne: what survives a restart</b></summary>
 
 Passwords, notes and (if you tick it) Wi-Fi networks, encrypted in a 32 MiB area of
 the Lethe stick, after the system. Argon2id and XChaCha20-Poly1305 from libsodium.
@@ -136,7 +174,10 @@ Lethe asks for the passphrase at login once something is saved.
 - Anyone holding the stick can see that it has such an area, not what is in it.
 - Press **Save**. Unsaved changes are lost at shutdown.
 
-## Lethe Settings: privacy
+</details>
+
+<details>
+<summary><b>Lethe Settings: privacy</b></summary>
 
 - **USB:** drives plugged in after boot work. Keyboards, network cards and other
   devices are refused until you allow them.
@@ -155,7 +196,25 @@ Lethe asks for the passphrase at login once something is saved.
   vault when typed at `open`. There is no undo. A copy of the stick made earlier is not
   affected, and someone examining the vault can tell such a passphrase exists.
 
+</details>
+
 ## Limits
+
+> [!WARNING]
+> Read this before you rely on Lethe.
+
+**What Lethe does not stop**
+
+- **Someone who gets hold of the stick** can change the system on it. Only the first boot
+  stages are signed. Check a stick on a trusted computer with `scripts/verify-stick.sh`.
+- **A program that takes over your desktop session** can see your other windows, including
+  the sandbox windows, and what you type into them.
+- **Passphrases typed inside the session** (Mnemosyne, the vault) are visible to such a
+  program. The start-up screen is not: nothing of yours is running then.
+- **The build machine** (`build-vm/`) trusts anyone who can run programs as you on the Mac.
+- A release key (`scripts/sign.sh`) detects a swapped image, not a compromised build.
+
+**Other limits**
 
 - Not audited. For serious risk, use [Tails](https://tails.net).
 - The RAM wipe needs a clean shutdown. Restart, shut down and pulling the stick do
@@ -175,7 +234,8 @@ Lethe asks for the passphrase at login once something is saved.
 - Updates arrive only by building a new image: `scripts/vm.sh iso`.
 - LAN devices, IPv6 and non-DNS UDP do not work, on purpose.
 
-## Test
+<details>
+<summary><b>Test</b></summary>
 
     scripts/vm.sh build ARCH=arm64 TEST=1
     scripts/vm.sh ssh 'cat /var/tmp/lethe-arm64/*.iso' > build-vm/test-arm64.iso
@@ -184,6 +244,8 @@ Lethe asks for the passphrase at login once something is saved.
 The test boots the ISO, captures every packet, dumps RAM after shutdown, and
 checks that a fake host disk is unchanged. It covers the arm64 image only.
 `TEST=1` adds a root serial console: never ship such an image.
+
+</details>
 
 ## Project layout
 
