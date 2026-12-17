@@ -193,3 +193,6 @@ checks that a fake host disk is unchanged. It covers the arm64 image only.
 | `design/` | Logo, wallpapers and their sources |
 | `docs/img/` | Images used by this page |
 
+## License
+
+Lethe is free software under the [GNU General Public License v3.0](LICENSE). The Debian packages in the image keep their own licenses.
