@@ -1,5 +1,8 @@
 <p align="center">
-  <img src="docs/img/banner.svg" alt="Lethe" width="620">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/img/banner-dark.svg">
+    <img src="docs/img/banner-light.svg" alt="Lethe" width="460">
+  </picture>
 </p>
 
 <p align="center"><b>An amnesic Debian 13 live system. It runs from RAM, sends everything through Tor, and forgets when you shut down.</b></p>
@@ -11,7 +14,7 @@
   <img alt="Not audited" src="https://img.shields.io/badge/security_audit-none-lightgrey?style=flat-square">
 </p>
 
-> **Not audited.** Lethe is a personal project. If your safety depends on it, use [Tails](https://tails.net). See [Limits](#limits) and [What Lethe does not stop](#what-lethe-does-not-stop).
+> **Not audited.** Lethe is a young, independent project, built for everyday private use: browsing, documents and passwords that leave no trace. It has not had the years of outside review that [Tails](https://tails.net) has. If your safety depends on it, use Tails. See [Limits](#limits) and [What Lethe does not stop](#what-lethe-does-not-stop).
 
 <p align="center">
   <img src="docs/img/clean-desktop.png" alt="The Lethe desktop" width="760">
