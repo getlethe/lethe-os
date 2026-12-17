@@ -1,0 +1,9 @@
+SocksPort 127.0.0.1:9050 IsolateDestAddr IsolateDestPort
+SocksPort unix:/run/lethe-socks/socks WorldWritable RelaxDirModeCheck IsolateDestAddr IsolateDestPort
+TransPort 127.0.0.1:9040 IsolateDestAddr IsolateDestPort
+DNSPort 127.0.0.1:9053
+VirtualAddrNetworkIPv4 10.192.0.0/10
+AutomapHostsOnResolve 1
+ClientUseIPv6 0
+ClientTransportPlugin obfs4 exec /usr/bin/obfs4proxy
+%include /etc/tor/bridges.d/*.conf

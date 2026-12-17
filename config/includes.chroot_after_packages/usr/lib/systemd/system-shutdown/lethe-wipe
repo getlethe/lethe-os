@@ -1,0 +1,10 @@
+#!/bin/sh
+PATH=/usr/sbin:/usr/bin:/sbin:/bin
+findmnt -rn -t tmpfs -o TARGET | while read -r target; do
+	case "$target" in
+	/run/live/medium*) continue ;; # the public OS image
+	esac
+	find "$target" -xdev -mindepth 1 ! -path "/run/initramfs*" -delete 2>/dev/null
+done
+sync
+echo 3 > /proc/sys/vm/drop_caches

@@ -1,0 +1,6 @@
+Command=/usr/local/bin/lethe-wifi-status
+UseLabel=0
+Text=Net
+UpdatePeriod=4000
+EnableSingleRow=0
+Font=Sans 10

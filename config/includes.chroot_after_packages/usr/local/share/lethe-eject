@@ -1,0 +1,21 @@
+#!/dev/shm/lethe-eject/busybox sh
+# Waits for the boot stick to be pulled, then wipes and powers off.
+# Everything used after that moment is already in RAM.
+b=/dev/shm/lethe-eject/busybox
+stick=$(blkid -t LABEL=LETHE_LIVE -o device | $b head -n1)
+[ -n "$stick" ] || exit 0
+while [ -e "/sys/class/block/${stick#/dev/}" ]; do $b sleep 0.2; done
+echo "lethe: boot stick removed, wiping" > /dev/console
+# Ending every program frees its memory, which the kernel then zeroes. Use the shell's
+# own kill: it spares this script, while a separate kill program would not.
+kill -9 -1
+$b sleep 1
+# Everything written this session lives in the RAM layer. Go there directly: paths
+# through / would need the missing stick. Emptying a file frees its pages even while
+# the kernel still holds the file.
+$b find /run/live/overlay /tmp /run/user -type f -exec $b truncate -s 0 {} + 2>/dev/null
+# Then the names.
+$b find /run/live/overlay /tmp /run/user -mindepth 1 -delete 2>/dev/null
+$b sync
+echo 3 > /proc/sys/vm/drop_caches
+echo o > /proc/sysrq-trigger

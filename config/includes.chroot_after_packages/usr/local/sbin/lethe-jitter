@@ -1,0 +1,56 @@
+#!/usr/bin/python3
+"""Delay every key by a random moment, so typing rhythm cannot identify you."""
+import collections, fcntl, random, select, time
+import evdev
+from evdev import ecodes as e
+
+NAME = "lethe-jitter"
+DELAY = 0.1  # seconds at most
+
+
+def held_keys(fd):
+    # EVIOCGKEY. python-evdev's active_keys() raises SystemError once a key is held.
+    return fcntl.ioctl(fd, (2 << 30) | (96 << 16) | (ord("E") << 8) | 0x18, bytes(96))
+
+
+def keyboards(known):
+    for path in evdev.list_devices():
+        if path not in known:
+            d = evdev.InputDevice(path)
+            if d.name != NAME and e.KEY_A in d.capabilities().get(e.EV_KEY, []):
+                yield path, d
+
+
+def main():
+    out = evdev.UInput({e.EV_KEY: list(range(1, 249))}, name=NAME)
+    time.sleep(1)  # let the display server pick up the new keyboard
+    grabbed, queue, last, scan = {}, collections.deque(), 0.0, 0.0
+    while True:
+        now = time.monotonic()
+        if now >= scan:
+            scan = now + 3
+            for path, d in keyboards(grabbed):
+                # Taking over while a key is down would leave it stuck.
+                if not any(held_keys(d.fd)):
+                    d.grab()
+                    grabbed[path] = d
+        wait = max(0, queue[0][0] - now) if queue else 1
+        ready, _, _ = select.select([d.fd for d in grabbed.values()], [], [], wait)
+        for path, d in list(grabbed.items()):
+            if d.fd not in ready:
+                continue
+            try:
+                for event in d.read():
+                    if event.type == e.EV_KEY and event.value in (0, 1):
+                        # Never reorder keys.
+                        last = max(last, time.monotonic() + random.uniform(0, DELAY))
+                        queue.append((last, event.code, event.value))
+            except OSError:
+                del grabbed[path]
+        while queue and queue[0][0] <= time.monotonic():
+            _, code, value = queue.popleft()
+            out.write(e.EV_KEY, code, value)
+            out.syn()
+
+
+main()

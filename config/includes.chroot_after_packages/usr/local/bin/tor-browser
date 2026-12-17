@@ -1,0 +1,63 @@
+#!/bin/sh
+# Tor Browser in a sandbox, on a display of its own, using the system Tor.
+set -eu
+dir="$HOME/tor-browser"
+run="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
+export XDG_RUNTIME_DIR="$run"
+n=7
+auth="$run/lethe-browser.xauth"
+
+exec 9>"$run/lethe-browser.lock"
+flock -n 9 || exit 0
+
+if [ ! -d "$dir" ]; then
+	cp -a /opt/tor-browser "$dir"
+	mkdir -p "$dir/Browser/distribution"
+	echo '{"policies":{"DisableAppUpdate":true}}' > "$dir/Browser/distribution/policies.json"
+	saved=/run/lethe-vault/bookmarks/places.sqlite
+	if [ -f "$saved" ]; then
+		mkdir -p "$dir/Browser/TorBrowser/Data/Browser/profile.default"
+		cp "$saved" "$dir/Browser/TorBrowser/Data/Browser/profile.default/places.sqlite"
+	fi
+fi
+
+# A second X server: the browser cannot see keys typed elsewhere, or type into other windows.
+: > "$auth"
+xauth -q -f "$auth" add ":$n" . "$(mcookie)"
+size=$(xrandr 2>/dev/null | awk '/\*/{split($1,a,"x"); print a[1]-40 "x" a[2]-150; exit}')
+Xephyr ":$n" -auth "$auth" -screen "${size:-1200x700}" -resizeable -title "Tor Browser" \
+	-nolisten tcp -nolisten local -no-host-grab -extension MIT-SHM 9>&- >/dev/null 2>&1 &
+server=$!
+trap 'kill $server 2>/dev/null || true' EXIT INT TERM
+for i in $(seq 100); do
+	[ -S "/tmp/.X11-unix/X$n" ] && break
+	sleep 0.1
+done
+[ -S "/tmp/.X11-unix/X$n" ]
+DISPLAY=":$n" XAUTHORITY="$auth" matchbox-window-manager -use_titlebar no 9>&- >/dev/null 2>&1 &
+keys() { setxkbmap -query | awk -v k="$1:" '$1==k{print $2}'; }
+DISPLAY=":$n" XAUTHORITY="$auth" setxkbmap -layout "$(keys layout)" -variant "$(keys variant)" \
+	-option '' -option "$(keys options)" 2>/dev/null || true
+
+# "none" only sets the proxy. The default provider wants a control port, and
+# without one it never applies the SOCKS settings below.
+export TOR_PROVIDER=none
+export TOR_SOCKS_IPC_PATH=/run/lethe-socks/socks
+
+# The sandbox: no network (only Tor's socket), no other files (only its own folder),
+# no view of other programs, no session bus, and no /sys, which lists hardware.
+# Sound goes through one socket; the microphone is disabled in the sound server.
+bwrap --die-with-parent --new-session \
+	--unshare-net --unshare-pid --unshare-ipc --unshare-uts --unshare-cgroup-try \
+	--ro-bind /usr /usr --symlink usr/bin /bin --symlink usr/sbin /sbin \
+	--symlink usr/lib /lib --symlink usr/lib64 /lib64 \
+	--ro-bind /etc /etc --ro-bind /dev/null /etc/lethe-build --ro-bind-try /var/cache/fontconfig /var/cache/fontconfig \
+	--proc /proc --dev /dev --tmpfs /dev/shm --tmpfs /tmp \
+	--ro-bind "/tmp/.X11-unix/X$n" "/tmp/.X11-unix/X$n" --ro-bind "$auth" "$auth" \
+	--ro-bind /run/lethe-socks /run/lethe-socks \
+	--ro-bind-try "$run/pulse/native" "$run/pulse/native" \
+	--bind "$dir" "$dir" \
+	--unsetenv DBUS_SESSION_BUS_ADDRESS --unsetenv XDG_RUNTIME_DIR --unsetenv SESSION_MANAGER \
+	--setenv DISPLAY ":$n" --setenv XAUTHORITY "$auth" \
+	--setenv PULSE_SERVER "unix:$run/pulse/native" --chdir "$dir" \
+	"$dir/Browser/start-tor-browser" "$@" 9>&-

@@ -1,0 +1,265 @@
+#!/usr/bin/python3 -I
+"""Mnemosyne's storage: an encrypted area in the free space of the Lethe stick.
+
+usage: lethe-mnemosyne status|create|login|open|save|delete   (JSON on stdin and stdout)
+
+Key: Argon2id. Encryption: XChaCha20-Poly1305. Both from libsodium.
+The area is MBR partition 3. It holds a header and two copies; a save overwrites the
+older copy only, so an interrupted save cannot lose what was there.
+"""
+import fcntl, glob, json, os, re, struct, subprocess, sys, time, unicodedata
+from nacl import bindings, pwhash, utils
+
+MAGIC, KIND = b"LETHEMEM", 0xDA  # 0xDA: MBR type for data that is not a filesystem
+SECTOR, MIB = 512, 1 << 20
+SIZE = 32 * MIB
+SLOTS = ((1 * MIB, 15 * MIB), (16 * MIB, 15 * MIB))  # offset, room
+HEADER = struct.Struct("<8sIIQ16s")  # magic, version, ops, memory, salt
+SLOT = struct.Struct("<4sQ24sI")     # tag, sequence, nonce, length
+OPS, MEMORY = 4, 512 * MIB
+MIN_PASSPHRASE = 10
+CONNECTIONS = "/etc/NetworkManager/system-connections"
+FAILS, MAX_FAILS = "/run/lethe/mnemosyne-fails", 10  # wrong tries since boot
+
+
+class Refused(Exception):
+    pass
+
+
+def boot_disk():
+    def out(*command):
+        return subprocess.run(command, capture_output=True, text=True).stdout.split()
+    source = out("findmnt", "-no", "SOURCE", "/run/live/medium")
+    if not source or not source[0].startswith("/dev/"):  # "load into RAM"
+        source = out("blkid", "-t", "LABEL=LETHE_LIVE", "-o", "device")
+    if not source:
+        raise Refused("The Lethe stick was not found.")
+    parent = out("lsblk", "-ndo", "PKNAME", source[0])
+    return "/dev/" + parent[0] if parent else source[0]
+
+
+class Disk:
+    def __init__(self, path, write=False):
+        self.fd = os.open(path, os.O_RDWR if write else os.O_RDONLY)
+        self.size = os.lseek(self.fd, 0, os.SEEK_END)
+
+    def read(self, at, length):
+        return os.pread(self.fd, length, at)
+
+    def write(self, at, data):
+        while data:
+            done = os.pwrite(self.fd, data, at)
+            at, data = at + done, data[done:]
+        os.fsync(self.fd)
+
+    def table(self):
+        mbr = self.read(0, SECTOR)
+        if mbr[510:] != b"\x55\xaa":
+            raise Refused("This disk has no partition table Mnemosyne understands.")
+        entries = []
+        for i in range(4):
+            raw = mbr[446 + 16 * i:462 + 16 * i]
+            start, count = struct.unpack("<II", raw[8:])
+            entries.append((raw[4], start, count))
+        return entries
+
+    def area(self):
+        """Offset of the encrypted area, or None."""
+        kind, start, count = self.table()[2]
+        at = start * SECTOR
+        if kind == KIND and count * SECTOR == SIZE and self.read(at, 8) == MAGIC:
+            return at
+        return None
+
+    def free_start(self):
+        entries = self.table()
+        if entries[2] != (0, 0, 0) or entries[3] != (0, 0, 0):
+            raise Refused("The stick already has something after the system; not touching it.")
+        end = max((start + count) * SECTOR for _, start, count in entries)
+        at = (end + 2 * MIB - 1) // MIB * MIB  # a MiB boundary, with a gap
+        if at + SIZE > self.size:
+            raise Refused("The stick has no room left after the system.")
+        return at
+
+
+def derive(passphrase, ops, memory, salt):
+    text = unicodedata.normalize("NFC", passphrase).encode()
+    return pwhash.argon2id.kdf(32, text, salt, opslimit=ops, memlimit=memory)
+
+
+def seal(disk, at, slot, header, key, sequence, payload):
+    offset, room = SLOTS[slot]
+    plain = json.dumps(payload).encode()
+    plain += b" " * (-len(plain) % 65536)  # hide how much is stored
+    nonce = utils.random(24)
+    sealed = bindings.crypto_aead_xchacha20poly1305_ietf_encrypt(
+        plain, header + struct.pack("<Q", sequence), nonce, key)
+    if SLOT.size + len(sealed) > room:
+        raise Refused("That is more than Mnemosyne can hold.")
+    disk.write(at + offset, SLOT.pack(b"SLOT", sequence, nonce, len(sealed)) + sealed)
+
+
+def unlock(disk, passphrase):
+    """(area offset, header, key, newest good slot, its sequence, payload)"""
+    at = disk.area()
+    if at is None:
+        raise Refused("There is nothing saved on this stick yet.")
+    header = disk.read(at, HEADER.size)
+    _, version, ops, memory, salt = HEADER.unpack(header)
+    if version != 1 or not (1 <= ops <= 20 and 8 * MIB <= memory <= 1024 * MIB):
+        raise Refused("The saved data is damaged or from a newer Lethe.")
+    key, best = derive(passphrase, ops, memory, salt), None
+    for slot, (offset, room) in enumerate(SLOTS):
+        tag, sequence, nonce, length = SLOT.unpack(disk.read(at + offset, SLOT.size))
+        if tag != b"SLOT" or not 16 <= length <= room - SLOT.size or (best and sequence <= best[1]):
+            continue
+        try:
+            plain = bindings.crypto_aead_xchacha20poly1305_ietf_decrypt(
+                disk.read(at + offset + SLOT.size, length), header + struct.pack("<Q", sequence), nonce, key)
+        except Exception:
+            continue
+        best = (slot, sequence, json.loads(plain))
+    if best is None:
+        raise Refused("Wrong passphrase.")
+    return (at, header, key) + best
+
+
+def failed(tries=None):
+    """Read the count of wrong tries, or set it."""
+    if tries is None:
+        try:
+            with open(FAILS) as f:
+                return int(f.read())
+        except (OSError, ValueError):
+            return 0
+    os.makedirs(os.path.dirname(FAILS), exist_ok=True)
+    with open(FAILS, "w") as f:
+        f.write(str(tries))
+
+
+def checked(disk, passphrase, name=None):
+    """unlock(), with a delay after each wrong try and a stop after ten."""
+    tries = failed()
+    if tries >= MAX_FAILS:
+        raise Refused("Too many wrong tries. Restart Lethe to try again.")
+    wrong = "Wrong passphrase." if name is None else "Wrong name or passphrase."
+    try:
+        found = unlock(disk, passphrase)
+        if name is not None and found[5].get("name", "").casefold() != name.casefold():
+            raise Refused("Wrong passphrase.")
+    except Refused as why:
+        if str(why) != "Wrong passphrase.":
+            raise
+        failed(tries + 1)
+        time.sleep(min(tries + 1, 5))
+        raise Refused(wrong)
+    failed(0)
+    return found
+
+
+def entries_of(request):
+    fields = ("title", "username", "password", "notes")
+    return [{f: str(e.get(f, "")) for f in fields} for e in request.get("entries", [])]
+
+
+def current_wifi():
+    found = {}
+    for path in glob.glob(CONNECTIONS + "/*.nmconnection"):
+        if os.path.isfile(path) and not os.path.islink(path):
+            with open(path, encoding="utf-8", errors="replace") as f:
+                text = f.read(65536)
+            if "type=wifi" in text:
+                found[os.path.basename(path)] = text
+    return found
+
+
+def restore_wifi(saved):
+    for name, text in saved.items():
+        if not re.fullmatch(r"[^/\x00]+\.nmconnection", name):
+            continue
+        fd = os.open(os.path.join(CONNECTIONS, name), os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
+        with os.fdopen(fd, "w") as f:
+            f.write(text)
+    if saved:
+        subprocess.run(["nmcli", "connection", "reload"], capture_output=True)
+
+
+def names(wifi):
+    return sorted(n.removesuffix(".nmconnection") for n in wifi)
+
+
+def run(command, path, request):
+    if command == "status":
+        disk = Disk(path)
+        if disk.area() is not None:
+            return {"state": "found"}
+        disk.free_start()
+        return {"state": "none"}
+
+    passphrase = str(request.get("passphrase", ""))
+    name = str(request.get("name", "")).strip()
+    if command in ("open", "login"):
+        payload = checked(Disk(path), passphrase, name if command == "login" else None)[5]
+        restore_wifi(payload["wifi"])
+        return {"name": payload["name"], "entries": payload["entries"], "wifi": names(payload["wifi"])}
+
+    wifi = current_wifi() if request.get("keep_wifi") else {}
+    try:
+        disk = Disk(path, write=True)
+    except OSError:
+        raise Refused("The stick is write-protected.")
+
+    if command == "delete":
+        at = checked(disk, passphrase)[0]
+        disk.write(at, bytes(SIZE))
+        disk.write(446 + 16 * 2, bytes(16))
+        return {"deleted": True}
+
+    if command == "create":
+        if disk.area() is not None:
+            raise Refused("This stick already holds saved data.")
+        if len(passphrase) < MIN_PASSPHRASE:
+            raise Refused(f"Use a passphrase of at least {MIN_PASSPHRASE} characters.")
+        if not 1 <= len(name) <= 64:
+            raise Refused("Choose a name of 1 to 64 characters.")
+        at = disk.free_start()
+        salt = utils.random(16)
+        header = HEADER.pack(MAGIC, 1, OPS, MEMORY, salt)
+        key = derive(passphrase, OPS, MEMORY, salt)
+        disk.write(at, bytes(MIB))
+        disk.write(at + SLOTS[1][0], bytes(SECTOR))
+        seal(disk, at, 0, header, key, 1, {"name": name, "entries": entries_of(request), "wifi": wifi})
+        disk.write(at, header)
+        # Last: the area is only claimed once it is complete. Only these 16 bytes change.
+        disk.write(446 + 16 * 2, struct.pack("<B3sB3sII", 0, b"\xfe\xff\xff", KIND, b"\xfe\xff\xff",
+                                               at // SECTOR, SIZE // SECTOR))
+        return {"name": name, "entries": entries_of(request), "wifi": names(wifi)}
+
+    at, header, key, slot, sequence, old = checked(disk, passphrase)
+    forget = set(request.get("forget_wifi", []))
+    kept = {n: t for n, t in {**old["wifi"], **wifi}.items() if n.removesuffix(".nmconnection") not in forget}
+    seal(disk, at, 1 - slot, header, key, sequence + 1, {"name": old["name"], "entries": entries_of(request), "wifi": kept})
+    return {"entries": entries_of(request), "wifi": names(kept)}
+
+
+def main():
+    args = sys.argv[1:]
+    # --disk is for tests. sudoers allows the bare command words only.
+    path = args.pop(args.index("--disk") + 1) if "--disk" in args else None
+    args = [a for a in args if a != "--disk"]
+    if args not in (["status"], ["create"], ["login"], ["open"], ["save"], ["delete"]):
+        sys.exit("usage: lethe-mnemosyne status|create|login|open|save|delete")
+    with open("/run/lethe-mnemosyne.lock", "w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        try:
+            request = {} if args == ["status"] else json.loads(sys.stdin.read(16 * MIB))
+            reply = run(args[0], path or boot_disk(), request)
+        except Refused as why:
+            reply = {"error": str(why)}
+        except (OSError, ValueError, KeyError) as error:
+            reply = {"error": f"Could not use the stick ({type(error).__name__}: {error})."}
+    print(json.dumps(reply))
+    sys.exit(1 if "error" in reply else 0)
+
+
+main()

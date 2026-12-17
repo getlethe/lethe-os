@@ -1,0 +1,230 @@
+#!/usr/bin/python3
+"""Unpack and make archives. Started through lethe-box, so a hostile archive sees little."""
+import bz2, gzip, lzma, os, shutil, tarfile, zipfile
+import sys
+sys.path.insert(0, "/usr/local/lib/lethe")
+from lethe_ui import Gdk, GLib, Gtk, Gio
+import lethe_ui as ui
+
+DOWNLOADS = os.path.expanduser("~/Downloads")
+SINGLE = {".gz": gzip.open, ".bz2": bz2.open, ".xz": lzma.open}
+SPARE, MOST = 200 << 20, 100_000  # leave this much free (it is memory); most entries
+
+
+def free_name(name):
+    target, number = os.path.join(DOWNLOADS, name), 2
+    while os.path.lexists(target):
+        target = os.path.join(DOWNLOADS, f"{name} ({number})")
+        number += 1
+    return target
+
+
+def stem(path):
+    name = os.path.basename(path)
+    for ext in (".tar.gz", ".tar.bz2", ".tar.xz", ".tgz", ".tbz2", ".txz", ".tar", ".zip", ".gz", ".bz2", ".xz"):
+        if name.lower().endswith(ext) and len(name) > len(ext):
+            return name[:-len(ext)]
+    return name
+
+
+def listing(path):
+    """(kind, [(name, size or None)])"""
+    if zipfile.is_zipfile(path):
+        with zipfile.ZipFile(path) as z:
+            return "zip", [(i.filename, i.file_size) for i in z.infolist()]
+    if tarfile.is_tarfile(path):
+        with tarfile.open(path) as t:
+            found = []
+            for member in t:
+                found.append((member.name, member.size))
+                if len(found) > MOST:
+                    break
+            return "tar", found
+    if os.path.splitext(path)[1].lower() in SINGLE:
+        return "single", [(stem(path), None)]
+    raise ValueError("Lethe opens zip, tar, gz, bz2 and xz archives.")
+
+
+def pour(source, target, room):
+    """Copy a stream, giving up rather than filling memory."""
+    with open(target, "xb") as out:
+        while chunk := source.read(1 << 20):
+            room -= len(chunk)
+            if room < 0:
+                raise ValueError("It unpacks to more than fits. Stopped.")
+            out.write(chunk)
+    return room
+
+
+def extract(path, kind, entries, password):
+    if len(entries) > MOST:
+        raise ValueError("It holds too many files.")
+    os.makedirs(DOWNLOADS, exist_ok=True)
+    room = shutil.disk_usage(DOWNLOADS).free - SPARE
+    if sum(size or 0 for _, size in entries) > room:
+        raise ValueError("There is not enough room to unpack it.")
+    target = free_name(stem(path))
+    os.mkdir(target)
+    if kind == "tar":
+        with tarfile.open(path) as t:
+            t.extractall(target, filter="data")  # refuses links and paths that leave the folder
+    elif kind == "single":
+        with SINGLE[os.path.splitext(path)[1].lower()](path, "rb") as source:
+            pour(source, os.path.join(target, stem(path)), room)
+    else:
+        with zipfile.ZipFile(path) as z:
+            for info in z.infolist():
+                parts = [p for p in info.filename.split("/") if p not in ("", ".")]
+                if not parts or ".." in parts:
+                    continue
+                place = os.path.join(target, *parts)
+                if info.is_dir():
+                    os.makedirs(place, exist_ok=True)
+                    continue
+                os.makedirs(os.path.dirname(place), exist_ok=True)
+                with z.open(info, pwd=password) as source:
+                    room = pour(source, place, room)
+    return target
+
+
+def pack(sources, target):
+    """A .zip or .tar.gz of files and folders. Links are left out."""
+    def walk():
+        for source in sources:
+            base = os.path.dirname(source)
+            if os.path.isfile(source):
+                yield source, os.path.basename(source)
+            for folder, _, names in os.walk(source):
+                for name in names:
+                    full = os.path.join(folder, name)
+                    if os.path.isfile(full) and not os.path.islink(full):
+                        yield full, os.path.relpath(full, base)
+
+    if target.endswith(".zip"):
+        with zipfile.ZipFile(target, "x", zipfile.ZIP_DEFLATED) as z:
+            for full, name in walk():
+                z.write(full, name)
+    else:
+        with tarfile.open(target, "x:gz") as t:
+            for full, name in walk():
+                t.add(full, name, recursive=False)
+
+
+class Archive:
+    def __init__(self, path=None):
+        self.path = None
+        self.win = ui.window("Archives", 720, 500, "package-x-generic")
+        self.bar = ui.header(self.win, "Archives")
+        self.bar.pack_start(ui.button("Open", self.open))
+        self.bar.pack_start(ui.button("New from files", lambda: self.new(False)))
+        self.bar.pack_start(ui.button("New from folder", lambda: self.new(True)))
+        self.unpack = ui.button("Unpack", self.run_extract, suggested=True)
+        self.bar.pack_end(self.unpack)
+        self.store = Gtk.ListStore(str, str)
+        view = Gtk.TreeView(model=self.store)
+        for i, title in enumerate(("Inside", "Bytes")):
+            column = Gtk.TreeViewColumn(title, Gtk.CellRendererText(ellipsize=3 if i == 0 else 0), text=i)
+            column.set_expand(i == 0)
+            view.append_column(column)
+        scroll = Gtk.ScrolledWindow(vexpand=True)
+        scroll.add(view)
+        self.status = ui.label("Open an archive, or make one. Results go to Downloads.", "lethe-dim", margin=10)
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        box.add(scroll)
+        box.add(self.status)
+        self.win.add(box)
+        self.win.connect("destroy", Gtk.main_quit)
+        ui.shortcuts(self.win, {"<Primary>o": self.open, "Escape": self.win.destroy})
+        self.unpack.set_sensitive(False)
+        self.win.show_all()
+        if path:
+            self.load(os.path.abspath(path))
+
+    def load(self, path):
+        try:
+            self.kind, self.entries = listing(path)
+        except Exception as error:  # hostile input: any of many errors
+            return ui.message(self.win, "Cannot read it", str(error))
+        self.path = path
+        self.bar.set_title(os.path.basename(path))
+        self.store.clear()
+        for name, size in self.entries[:5000]:
+            self.store.append([name, "" if size is None else str(size)])
+        self.status.set_text(f"{len(self.entries)} entries")
+        self.unpack.set_sensitive(True)
+
+    def open(self):
+        path = ui.choose_file(self.win, "Open an archive", folder=DOWNLOADS)
+        if path:
+            self.load(path)
+
+    def password(self):
+        if self.kind != "zip":
+            return None
+        with zipfile.ZipFile(self.path) as z:
+            if not any(i.flag_bits & 1 for i in z.infolist()):
+                return None
+        box = Gtk.MessageDialog(transient_for=self.win, modal=True, text="This archive has a password",
+                                buttons=Gtk.ButtonsType.OK_CANCEL)
+        entry = Gtk.Entry(visibility=False, activates_default=True)
+        box.get_message_area().add(entry)
+        box.set_default_response(Gtk.ResponseType.OK)
+        box.show_all()
+        typed = entry.get_text().encode() if box.run() == Gtk.ResponseType.OK else b""
+        box.destroy()
+        return typed
+
+    def job(self, message, work):
+        self.status.set_text(message)
+        self.unpack.set_sensitive(False)
+
+        def safely():
+            try:
+                return True, work()
+            except Exception as error:
+                return False, str(error)
+
+        def done(result):
+            ok, text = result
+            self.unpack.set_sensitive(self.path is not None)
+            self.status.set_text(("Done: " + text) if ok else "")
+            if not ok:
+                ui.message(self.win, "It did not work", text)
+
+        ui.in_background(safely, done)
+
+    def run_extract(self):
+        path, kind, entries, password = self.path, self.kind, self.entries, self.password()
+        self.job("Unpacking…", lambda: extract(path, kind, entries, password))
+
+    def new(self, folder):
+        dialog = Gtk.FileChooserDialog(title="What to put in", transient_for=self.win,
+                                       action=Gtk.FileChooserAction.SELECT_FOLDER if folder else Gtk.FileChooserAction.OPEN)
+        dialog.add_buttons("Cancel", Gtk.ResponseType.CANCEL, "Choose", Gtk.ResponseType.OK)
+        dialog.set_select_multiple(True)
+        chosen = dialog.get_filenames() if dialog.run() == Gtk.ResponseType.OK else []
+        dialog.destroy()
+        if not chosen:
+            return
+        os.makedirs(DOWNLOADS, exist_ok=True)
+        target = ui.choose_file(self.win, "Save the archive (.zip or .tar.gz)", save=True, folder=DOWNLOADS,
+                                name=os.path.basename(chosen[0]) + ".zip")
+        if not target:
+            return
+        if not target.endswith((".zip", ".tar.gz")):
+            target += ".zip"
+        if not target.startswith(DOWNLOADS + os.sep):
+            return ui.message(self.win, "Save it in Downloads", "Nothing else can be written from here.")
+
+        def work():
+            if os.path.lexists(target):
+                os.unlink(target)  # the save dialog already asked
+            pack(chosen, target)
+            return target
+
+        self.job("Packing…", work)
+
+
+if __name__ == "__main__":
+    Archive(sys.argv[1] if len(sys.argv) > 1 else None)
+    Gtk.main()

@@ -1,0 +1,7 @@
+#!/bin/sh
+# Lock the screen. The first use of a session asks for a password.
+if [ ! -e /run/lethe/lock-set ]; then
+	[ "${1-}" = --quiet ] && exit 0
+	lethe-gui lockset || exit 0
+fi
+XSECURELOCK_PAM_SERVICE=lethe-lock XSECURELOCK_PASSWORD_PROMPT=asterisks exec xsecurelock

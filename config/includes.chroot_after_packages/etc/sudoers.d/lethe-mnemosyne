@@ -1,0 +1,1 @@
+user ALL=(root) NOPASSWD: /usr/local/sbin/lethe-mnemosyne status, /usr/local/sbin/lethe-mnemosyne create, /usr/local/sbin/lethe-mnemosyne open, /usr/local/sbin/lethe-mnemosyne save, /usr/local/sbin/lethe-mnemosyne delete

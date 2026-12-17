@@ -1,0 +1,13 @@
+Window.SetBackgroundTopColor(0.012, 0.102, 0.122);
+Window.SetBackgroundBottomColor(0.008, 0.039, 0.063);
+
+mark = Sprite(Image("mark.png"));
+mark.SetX(Window.GetWidth() / 2 - mark.GetImage().GetWidth() / 2);
+mark.SetY(Window.GetHeight() / 2 - mark.GetImage().GetHeight() / 2);
+
+t = 0;
+fun refresh() {
+    t++;
+    mark.SetOpacity(0.7 + 0.3 * Math.Sin(t / 18));
+}
+Plymouth.SetRefreshFunction(refresh);

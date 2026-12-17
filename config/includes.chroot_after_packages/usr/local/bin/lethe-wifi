@@ -1,0 +1,253 @@
+#!/usr/bin/python3
+"""Wi-Fi: see networks, join, forget. Passwords go to NetworkManager over D-Bus, never on a command line."""
+import subprocess
+import sys
+sys.path.insert(0, "/usr/local/lib/lethe")
+from lethe_ui import Gdk, GLib, Gtk, Gio
+import lethe_ui as ui
+
+import gi
+gi.require_version("NM", "1.0")
+from gi.repository import NM
+
+SEC = getattr(NM, "80211ApSecurityFlags")
+PRIVACY = getattr(NM, "80211ApFlags").PRIVACY
+
+
+def ssid_text(data):
+    return NM.utils_ssid_to_utf8(data.get_data()) if data else ""
+
+
+def kind_of(ap):
+    flags = ap.get_wpa_flags() | ap.get_rsn_flags()
+    if flags & SEC.KEY_MGMT_802_1X:
+        return "enterprise"
+    if flags & SEC.KEY_MGMT_PSK:
+        return "wpa-psk"
+    if flags & SEC.KEY_MGMT_SAE:
+        return "sae"
+    if flags & (SEC.KEY_MGMT_OWE | SEC.KEY_MGMT_OWE_TM):
+        return "owe"
+    return "old" if ap.get_flags() & PRIVACY else "open"
+
+
+def profile(ssid, kind, secret=None, identity=None, domain=None, hidden=False):
+    connection = NM.SimpleConnection.new()
+    main = NM.SettingConnection(id=ssid_text(ssid), type="802-11-wireless", uuid=NM.utils_uuid_generate())
+    connection.add_setting(main)
+    connection.add_setting(NM.SettingWireless(ssid=ssid, hidden=hidden))
+    if kind in ("wpa-psk", "sae", "owe"):
+        security = NM.SettingWirelessSecurity(key_mgmt=kind)
+        if secret:
+            security.set_property("psk", secret)
+        connection.add_setting(security)
+    elif kind == "enterprise":
+        connection.add_setting(NM.SettingWirelessSecurity(key_mgmt="wpa-eap"))
+        # The server must prove its name, or a look-alike network gets the password.
+        eap = NM.Setting8021x(identity=identity, password=secret, phase2_auth="mschapv2",
+                              domain_suffix_match=domain, system_ca_certs=True)
+        eap.add_eap_method("peap")
+        connection.add_setting(eap)
+    return connection
+
+
+class Wifi:
+    def __init__(self):
+        self.client = NM.Client.new(None)
+        self.win = ui.window("Wi-Fi", 520, 560, "network-wireless")
+        self.bar = ui.header(self.win, "Wi-Fi")
+        self.radio = Gtk.Switch(valign=Gtk.Align.CENTER)
+        self.radio.connect("notify::active", self.switched)
+        self.bar.pack_start(self.radio)
+        self.bar.pack_end(ui.button(None, self.scan, "view-refresh", "Look again"))
+        self.bar.pack_end(ui.button("Hidden network", self.hidden))
+        self.list = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE)
+        scroll = Gtk.ScrolledWindow(vexpand=True, hscrollbar_policy=Gtk.PolicyType.NEVER)
+        scroll.add(self.list)
+        self.status = ui.label("", "lethe-dim", margin=10, max_width_chars=50)
+        keep = ui.button("Keep networks after restart…", lambda: subprocess.Popen(["lethe-mnemosyne-gui"]),
+                         tip="In Mnemosyne, tick Remember Wi-Fi networks and press Save")
+        keep.set_relief(Gtk.ReliefStyle.NONE)
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        for widget in (scroll, self.status, keep):
+            box.add(widget)
+        self.win.add(box)
+        self.win.connect("destroy", Gtk.main_quit)
+        ui.shortcuts(self.win, {"Escape": self.win.destroy, "F5": self.scan})
+        self.shown, self.filling = None, False
+        self.refresh()
+        self.win.show_all()
+        self.scan()
+        GLib.timeout_add_seconds(3, self.refresh)
+
+    def device(self):
+        return next((d for d in self.client.get_devices() if d.get_device_type() == NM.DeviceType.WIFI), None)
+
+    def scan(self):
+        device = self.device()
+        if device:
+            def done(device, result):
+                try:
+                    device.request_scan_finish(result)
+                except GLib.Error:
+                    pass  # it scanned a moment ago
+
+            device.request_scan_async(None, done)
+
+    def switched(self, *_):
+        if not self.filling:
+            self.client.dbus_set_property(NM.DBUS_PATH, NM.DBUS_INTERFACE, "WirelessEnabled",
+                                          GLib.Variant("b", self.radio.get_active()), -1, None, None)
+
+    def networks(self):
+        """[(ssid text, strongest access point, saved connection or None, active)]"""
+        device = self.device()
+        if not device:
+            return []
+        current = device.get_active_access_point()
+        best = {}
+        for ap in device.get_access_points():
+            name = ssid_text(ap.get_ssid())
+            if name and (name not in best or ap.get_strength() > best[name].get_strength()):
+                best[name] = ap
+        if current and ssid_text(current.get_ssid()):
+            best[ssid_text(current.get_ssid())] = current
+        found = []
+        for name, ap in best.items():
+            saved = next(iter(ap.filter_connections(self.client.get_connections())), None)
+            found.append((name, ap, saved, bool(current) and name == ssid_text(current.get_ssid())))
+        return sorted(found, key=lambda f: (not f[3], f[2] is None, -f[1].get_strength()))
+
+    def refresh(self):
+        self.filling = True
+        self.radio.set_active(self.client.wireless_get_enabled())
+        self.filling = False
+        found = self.networks()
+        shape = [(n, a.get_strength() // 25, bool(s), active) for n, a, s, active in found]
+        if shape != self.shown:
+            self.shown = shape
+            for row in self.list.get_children():
+                row.destroy()
+            for entry in found:
+                self.row(*entry)
+            if not found:
+                text = ("No Wi-Fi card found." if not self.device() else
+                        "Wi-Fi is off." if not self.client.wireless_get_enabled() else "Looking for networks…")
+                self.list.add(ui.label(text, "lethe-dim", margin=20))
+            self.list.show_all()
+        return True
+
+    def row(self, name, ap, saved, active):
+        kind = kind_of(ap)
+        line = Gtk.Box(spacing=10, margin=8)
+        bars = ("weak", "ok", "good", "excellent")[min(ap.get_strength() // 25, 3)]
+        line.add(Gtk.Image.new_from_icon_name(f"network-wireless-signal-{bars}-symbolic", Gtk.IconSize.LARGE_TOOLBAR))
+        note = "Connected" if active else "Saved" if saved else {
+            "open": "Open: no password, others nearby can listen", "old": "Old encryption, not supported",
+            "enterprise": "Work or school sign-in"}.get(kind, "Password")
+        text = Gtk.Label(xalign=0, hexpand=True)
+        text.set_markup(f"<b>{GLib.markup_escape_text(name)}</b>\n<small>{note}</small>")
+        text.set_ellipsize(3)
+        line.add(text)
+        if saved:
+            line.add(ui.button("Forget", lambda: self.forget(saved)))
+        if active:
+            line.add(ui.button("Disconnect", self.disconnect))
+        elif saved or kind != "old":
+            line.add(ui.button("Connect", lambda: self.join(name, ap, saved), suggested=bool(saved)))
+        self.list.add(line)
+
+    def form(self, title, fields):
+        """fields: [(key, placeholder, secret)]. Returns {key: text} or None."""
+        box = Gtk.MessageDialog(transient_for=self.win, modal=True, text=title)
+        entries = {}
+        for key, placeholder, secret in fields:
+            entries[key] = Gtk.Entry(placeholder_text=placeholder, visibility=not secret,
+                                     activates_default=True, width_chars=34)
+            box.get_message_area().add(entries[key])
+        box.add_button("Cancel", Gtk.ResponseType.CANCEL)
+        box.add_button("Connect", Gtk.ResponseType.OK)
+        box.set_default_response(Gtk.ResponseType.OK)
+        box.show_all()
+        answer = {k: e.get_text() for k, e in entries.items()} if box.run() == Gtk.ResponseType.OK else None
+        box.destroy()
+        return answer
+
+    def join(self, name, ap, saved):
+        device = self.device()
+        if saved:
+            self.status.set_text(f"Connecting to {name}…")
+            self.client.activate_connection_async(saved, device, ap.get_path(), None,
+                                                  lambda c, r: self.started(c.activate_connection_finish, r, name, None))
+            return
+        kind, answer = kind_of(ap), {}
+        if kind in ("wpa-psk", "sae"):
+            answer = self.form(f"Password for {name}", [("secret", "Password", True)])
+        elif kind == "enterprise":
+            answer = self.form(f"Sign in to {name}", [("identity", "User name", False), ("secret", "Password", True),
+                                                      ("domain", "Server domain, e.g. example.edu", False)])
+        if answer is None:
+            return
+        if kind == "enterprise" and not all(answer.values()):
+            return ui.message(self.win, "All three are needed", "Your network's help page lists the server domain.")
+        self.add(profile(ap.get_ssid(), kind, **answer), ap.get_path(), name)
+
+    def hidden(self):
+        answer = self.form("Join a hidden network", [("name", "Network name", False),
+                                                     ("secret", "Password (empty for none)", True)])
+        if not answer or not answer["name"] or not self.device():
+            return
+        ssid = GLib.Bytes.new(answer["name"].encode())
+        kind = "wpa-psk" if answer["secret"] else "open"
+        self.add(profile(ssid, kind, secret=answer["secret"], hidden=True), None, answer["name"])
+
+    def add(self, connection, path, name):
+        self.status.set_text(f"Connecting to {name}…")
+        try:
+            connection.verify()
+        except GLib.Error as error:
+            return self.status.set_text(f"Not possible: {error.message}")
+
+        def done(client, result):
+            try:
+                active = client.add_and_activate_connection_finish(result)
+            except GLib.Error as error:
+                return self.status.set_text(f"Could not connect: {error.message}")
+            self.follow(active, name, active.get_connection())
+
+        self.client.add_and_activate_connection_async(connection, self.device(), path, None, done)
+
+    def started(self, finish, result, name, created):
+        try:
+            self.follow(finish(result), name, created)
+        except GLib.Error as error:
+            self.status.set_text(f"Could not connect: {error.message}")
+
+    def follow(self, active, name, created):
+        """Watch until it is up or gives up. A new entry that failed is removed, so the password is asked again."""
+        def check():
+            state = active.get_state()
+            if state == NM.ActiveConnectionState.ACTIVATED:
+                self.status.set_text(f"Connected to {name}.")
+            elif state == NM.ActiveConnectionState.DEACTIVATED:
+                self.status.set_text(f"Could not connect to {name}. Check the password.")
+                if created:
+                    created.delete_async(None, None)
+            else:
+                return True
+            self.shown = None
+            return False
+
+        GLib.timeout_add(500, check)
+
+    def forget(self, connection):
+        connection.delete_async(None, None)
+        self.status.set_text("Forgotten. If your account keeps Wi-Fi, untick and save there too.")
+        self.shown = None
+
+    def disconnect(self):
+        self.device().disconnect_async(None, None)
+
+
+Wifi()
+Gtk.main()

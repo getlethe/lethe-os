@@ -1,0 +1,136 @@
+#!/bin/sh
+# Optional encrypted storage. Nothing is opened unless the user runs this.
+set -eu
+PATH=/usr/sbin:/usr/bin:/sbin:/bin
+name=lethe-vault
+mnt=/run/lethe-vault
+
+usage() {
+	echo "usage: lethe-vault create DEVICE | open DEVICE | save | close" >&2
+	exit 1
+}
+[ "$(id -u)" = 0 ] || { echo "run with sudo" >&2; exit 1; }
+
+ask() { # prompt; answer in $answer
+	printf '%s: ' "$1" >&2
+	old=$(stty -g 2>/dev/null) || old=
+	[ -z "$old" ] || stty -echo
+	IFS= read -r answer
+	[ -z "$old" ] || stty "$old"
+	echo >&2
+}
+
+# The emergency passphrase of this vault, as a stored hash, if there is one.
+nuke_hash() {
+	cryptsetup luksDump --dump-json-metadata "$1" | python3 -I -c '
+import json, sys
+for t in json.load(sys.stdin)["tokens"].values():
+    if t["type"] == "lethe-nuke":
+        print(t["hash"])'
+}
+
+add_nuke() {
+	echo "Optional emergency passphrase: typing it at 'open' destroys the vault for good."
+	ask "Emergency passphrase (empty for none)"
+	[ -n "$answer" ] || return 0
+	first=$answer
+	ask "Repeat it"
+	[ "$answer" = "$first" ] || { echo "They differ; no emergency passphrase set." >&2; return 0; }
+	if printf %s "$first" | cryptsetup open --test-passphrase --key-file=- "$1" 2>/dev/null; then
+		echo "Same as the vault passphrase; not set." >&2
+		return 0
+	fi
+	# Argon2id: whoever holds the drive cannot guess it cheaply.
+	hash=$(printf %s "$first" | python3 -I -c '
+import sys
+from nacl import pwhash
+print(pwhash.argon2id.str(sys.stdin.buffer.read(), pwhash.argon2id.OPSLIMIT_MODERATE,
+                          pwhash.argon2id.MEMLIMIT_MODERATE).decode())')
+	printf '{"type":"lethe-nuke","keyslots":[],"hash":"%s"}' "$hash" | cryptsetup token import "$1"
+	echo "Emergency passphrase set."
+}
+
+is_nuke() { # stored hash; passphrase on stdin
+	python3 -I -c '
+import sys
+from nacl import pwhash
+try:
+    pwhash.verify(sys.argv[1].encode(), sys.stdin.buffer.read())
+except Exception:
+    sys.exit(1)' "$1"
+}
+
+open_device() {
+	stored=$(nuke_hash "$1")
+	if [ -z "$stored" ]; then
+		cryptsetup open "$1" "$name"
+		return
+	fi
+	ask "Enter passphrase for $1"
+	if printf %s "$answer" | is_nuke "$stored"; then
+		cryptsetup erase -q "$1"
+		echo "No key available with this passphrase." >&2
+		exit 2
+	fi
+	printf %s "$answer" | cryptsetup open --key-file=- "$1" "$name"
+}
+
+# Root's own corner of the vault. A folder anyone else made is ignored.
+private="$mnt/.lethe"
+trusted() { [ -d "$private" ] && [ ! -L "$private" ] && [ "$(stat -c %u:%a "$private")" = 0:700 ]; }
+# Wi-Fi is not kept here: the vault is encrypted but not tamper-proof, and root would
+# have to read those files. Mnemosyne keeps Wi-Fi, authenticated.
+save() {
+	mountpoint -q "$mnt" || { echo "Open the vault first." >&2; exit 1; }
+	[ -e "$private" ] || install -d -m 700 "$private"
+	trusted || { echo "$private was not made by Lethe; remove it first." >&2; exit 1; }
+	# As the user, so a planted link cannot reach root's files.
+	runuser -u user -- sh -c 'p=/home/user/tor-browser/Browser/TorBrowser/Data/Browser/profile.default/places.sqlite
+		[ -f "$p" ] || exit 0
+		if pgrep -u user -f firefox.real >/dev/null; then echo "Close Tor Browser to save bookmarks." >&2; exit 0; fi
+		mkdir -p /run/lethe-vault/bookmarks && cp "$p" /run/lethe-vault/bookmarks/'
+	echo "Saved bookmarks in the vault."
+}
+
+mount_vault() {
+	mkdir -p "$mnt"
+	mount -t ext4 -o nosuid,nodev,noexec "/dev/mapper/$name" "$mnt"
+}
+
+case "${1-}" in
+create)
+	[ $# = 2 ] && [ -b "$2" ] || usage
+	if lsblk -nro MOUNTPOINTS "$2" | grep -q .; then
+		echo "$2 is in use, refusing" >&2
+		exit 1
+	fi
+	[ "${SUDO_UID:-0}" = 0 ] || /usr/local/sbin/lethe-confirm || exit 1
+	echo "This ERASES everything on $2."
+	cryptsetup luksFormat --type luks2 "$2"
+	cryptsetup open "$2" "$name"
+	add_nuke "$2"
+	mkfs.ext4 -q "/dev/mapper/$name"
+	mount_vault
+	chown 1000:1000 "$mnt"
+	echo "Vault open at $mnt"
+	;;
+open)
+	[ $# = 2 ] && [ -b "$2" ] || usage
+	cryptsetup isLuks --type luks2 "$2" || { echo "$2 is not a Lethe vault" >&2; exit 1; }
+	# A program may not feed a drive of its choosing to the kernel.
+	[ "${SUDO_UID:-0}" = 0 ] || /usr/local/sbin/lethe-confirm || exit 1
+	open_device "$2"
+	mount_vault
+	echo "Vault open at $mnt"
+	;;
+save)
+	[ $# = 1 ] || usage
+	save
+	;;
+close)
+	[ $# = 1 ] || usage
+	if mountpoint -q "$mnt"; then umount "$mnt"; fi
+	if [ -e "/dev/mapper/$name" ]; then cryptsetup close "$name"; fi
+	;;
+*) usage ;;
+esac

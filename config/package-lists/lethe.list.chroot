@@ -1,0 +1,128 @@
+# base and live system
+live-boot
+live-config
+live-config-systemd
+systemd-sysv
+libpam-systemd
+libnss-systemd
+dbus-user-session
+dbus-x11
+user-setup
+sudo
+polkitd
+# desktop
+xserver-xorg
+xinit
+lightdm
+lightdm-gtk-greeter
+xfce4-session
+xfce4-panel
+xfce4-settings
+xfce4-terminal
+xfce4-power-manager
+xfwm4
+xfdesktop4
+# look: menu, dock, panel indicator, themes (recommends are off, so SVG support is named)
+xfce4-whiskermenu-plugin
+xfce4-genmon-plugin
+plank
+orchis-gtk-theme
+papirus-icon-theme
+librsvg2-common
+librsvg2-bin
+plymouth
+# sandbox, bridges, and the sign-in page browser
+apparmor
+bubblewrap
+obfs4proxy
+firefox-esr
+x11-xserver-utils
+# static tools that keep working after the stick is gone
+busybox-static
+# dialogs
+python3-gi
+gir1.2-gtk-3.0
+libglib2.0-bin
+fonts-dejavu
+# network
+network-manager
+wpasupplicant
+nftables
+tor
+tor-geoipdb
+ca-certificates
+# privacy tools
+# Mnemosyne (our password and notes store)
+python3-nacl
+mat2
+cryptsetup
+cryptsetup-bin
+e2fsprogs
+# Tor Browser runtime libraries
+libgtk-3-0t64
+libdbus-glib-1-2
+libx11-xcb1
+libasound2t64
+xz-utils
+# firmware
+# many USB Wi-Fi dongles start as a fake CD drive; this switches them
+usb-modeswitch
+usb-modeswitch-data
+firmware-iwlwifi
+firmware-realtek
+firmware-atheros
+firmware-misc-nonfree
+firmware-brcm80211
+firmware-mediatek
+# Tor Browser's own display, screen lock, USB blocking, typing scrambler
+xserver-xephyr
+matchbox-window-manager
+x11-xkb-utils
+xauth
+xclip
+xsecurelock
+usbguard
+python3-evdev
+openssl
+# USB drives in the file manager
+gvfs
+gvfs-backends
+udisks2
+# sound
+pipewire
+pipewire-pulse
+pipewire-alsa
+wireplumber
+pulseaudio-utils
+libpulse0
+xfce4-pulseaudio-plugin
+alsa-ucm-conf
+alsa-topology-conf
+# keyboard
+xfce4-xkb-plugin
+onboard
+# viewers, screenshots, office
+atril
+mpv
+libreoffice-writer
+libreoffice-calc
+libreoffice-gtk3
+# sharing, mail, Tor tools
+onionshare
+thunderbird
+# finding out why hardware is not working
+pciutils
+usbutils
+rfkill
+iw
+wireless-regdb
+# closing programs that still hold the microphone
+psmisc
+# fast initramfs compression
+zstd
+# undo, line numbers and colouring in our text editor
+gir1.2-gtksource-4
+# finds the front sandbox window for copy and paste
+x11-utils
+# our Wi-Fi window talks to NetworkManager through this
+gir1.2-nm-1.0

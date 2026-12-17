@@ -1,0 +1,4 @@
+#!/bin/sh
+# The first start of Tor Browser otherwise waits for all of it to come off the stick.
+sleep 10
+find /opt/tor-browser -type f -exec ionice -c 3 nice -n 19 cat {} + >/dev/null 2>&1

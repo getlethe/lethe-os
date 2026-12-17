@@ -1,0 +1,402 @@
+#!/usr/bin/python3
+"""File manager. It opens files; it never runs them."""
+import os, shutil, subprocess, time
+import sys
+sys.path.insert(0, "/usr/local/lib/lethe")
+from lethe_ui import Gdk, GLib, Gtk, Gio
+import lethe_ui as ui
+
+HOME = os.path.expanduser("~")
+PLACES = (("Home", "user-home", HOME), ("Documents", "folder-documents", HOME + "/Documents"),
+          ("Downloads", "folder-download", HOME + "/Downloads"), ("Pictures", "folder-pictures", HOME + "/Pictures"),
+          ("From Tor Browser", "folder-download", HOME + "/tor-browser/Browser/Downloads"),
+          ("Vault", "drive-harddisk-encrypted", "/run/lethe-vault"))
+NAME, ICON, SIZE, WHEN, PATH, ISDIR, BYTES, MTIME = range(8)
+
+
+def human(size):
+    for unit in ("B", "kB", "MB", "GB"):
+        if size < 1000:
+            return f"{size:.0f} {unit}" if unit == "B" else f"{size:.1f} {unit}"
+        size /= 1000
+    return f"{size:.1f} TB"
+
+
+def free_name(folder, name):
+    """A name not yet taken: nothing is ever overwritten."""
+    target, number = os.path.join(folder, name), 2
+    stem, ext = os.path.splitext(name)
+    while os.path.lexists(target):
+        target = os.path.join(folder, f"{stem} ({number}){ext}")
+        number += 1
+    return target
+
+
+def copy(source, target):
+    """Contents only, so that drives without Unix permissions work. Links stay links."""
+    if os.path.islink(source):
+        os.symlink(os.readlink(source), target)
+    elif os.path.isdir(source):
+        os.mkdir(target)
+        for name in os.listdir(source):
+            copy(os.path.join(source, name), os.path.join(target, name))
+    else:
+        shutil.copyfile(source, target)
+
+
+def remove(path):
+    if os.path.isdir(path) and not os.path.islink(path):
+        shutil.rmtree(path)
+    else:
+        os.unlink(path)
+
+
+def inside(path, folder):
+    return os.path.realpath(path) == os.path.realpath(folder) or \
+        os.path.realpath(path).startswith(os.path.realpath(folder) + os.sep)
+
+
+class Files:
+    def __init__(self, start):
+        self.folder, self.back, self.clip, self.cut = None, [], [], False
+        self.watch, self.pending, self.hidden = None, False, False
+        self.win = ui.window("Files", 900, 580, "system-file-manager")
+        self.bar = ui.header(self.win, "Files")
+        for icon, action, tip in (("go-previous", self.go_back, "Back"), ("go-up", self.go_up, "Up")):
+            self.bar.pack_start(ui.button(None, action, icon, tip))
+        self.bar.pack_end(ui.button(None, self.new_folder, "folder-new", "New folder"))
+        self.bar.pack_end(ui.button(None, self.paste, "edit-paste", "Paste"))
+
+        self.places = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE)
+        self.places.connect("row-activated", lambda _, row: row.action())
+        side = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER, width_request=200)
+        side.add(self.places)
+        side.set_hexpand(False)  # or the expanding names inside take half the window
+
+        self.store = Gtk.ListStore(str, str, str, str, str, bool, float, float)
+        self.view = Gtk.TreeView(model=self.store, rubber_banding=True)
+        self.view.get_selection().set_mode(Gtk.SelectionMode.MULTIPLE)
+        column = Gtk.TreeViewColumn("Name")
+        picture, text = Gtk.CellRendererPixbuf(), Gtk.CellRendererText(ellipsize=3)
+        column.pack_start(picture, False)
+        column.add_attribute(picture, "icon-name", ICON)
+        column.pack_start(text, True)
+        column.add_attribute(text, "text", NAME)
+        column.set_expand(True)
+        column.set_sort_column_id(NAME)
+        self.view.append_column(column)
+        for title, index, key in (("Size", SIZE, BYTES), ("Changed", WHEN, MTIME)):
+            column = Gtk.TreeViewColumn(title, Gtk.CellRendererText(), text=index)
+            column.set_sort_column_id(key)
+            self.view.append_column(column)
+        self.store.set_sort_func(NAME, self.by_name)
+        self.store.set_sort_column_id(NAME, Gtk.SortType.ASCENDING)
+        self.view.connect("row-activated", lambda _, row, __: self.open(self.store[row][PATH]))
+        self.view.connect("button-press-event", self.clicked)
+        scroll = Gtk.ScrolledWindow(hexpand=True, vexpand=True)
+        scroll.add(self.view)
+
+        panes = Gtk.Box()
+        panes.add(side)
+        panes.add(Gtk.Separator(orientation=Gtk.Orientation.VERTICAL))
+        panes.add(scroll)
+        self.status = ui.label("", "lethe-dim", margin=6)
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        box.add(panes)
+        box.add(self.status)
+        self.win.add(box)
+        self.win.connect("destroy", Gtk.main_quit)
+        ui.shortcuts(self.win, {"<Primary>c": lambda: self.hold(False), "<Primary>x": lambda: self.hold(True),
+                                "<Primary>v": self.paste, "<Primary>h": self.toggle_hidden,
+                                "<Primary><Shift>n": self.new_folder, "<Primary>l": self.type_path,
+                                "F2": self.rename, "Delete": self.delete, "BackSpace": self.go_up,
+                                "<Alt>Left": self.go_back, "F5": self.reload})
+        self.volumes = Gio.VolumeMonitor.get()
+        for signal in ("volume-added", "volume-removed", "mount-added", "mount-removed"):
+            self.volumes.connect(signal, lambda *_: self.fill_places())
+        self.fill_places()
+        self.go(start if os.path.isdir(start) else HOME, remember=False)
+        self.win.show_all()
+
+    # ---- places and drives ----
+    def place(self, name, icon, action, extra=None):
+        row = Gtk.ListBoxRow()
+        row.action = action
+        line = Gtk.Box(spacing=8, margin=6)
+        line.add(Gtk.Image.new_from_icon_name(icon, Gtk.IconSize.MENU))
+        line.add(Gtk.Label(label=name, xalign=0, ellipsize=3, hexpand=True, max_width_chars=16))
+        if extra:
+            line.add(extra)
+        row.add(line)
+        self.places.add(row)
+
+    def fill_places(self):
+        for row in self.places.get_children():
+            row.destroy()
+        for name, icon, path in PLACES:
+            if os.path.isdir(path):
+                self.place(name, icon, lambda path=path: self.go(path))
+        seen = []
+        for volume in self.volumes.get_volumes():
+            mount = volume.get_mount()
+            if mount:
+                seen.append(mount.get_root().get_uri())
+                self.drive(mount)
+            else:  # nothing is mounted until clicked
+                self.place(volume.get_name(), "drive-removable-media", lambda v=volume: self.mount(v))
+        for mount in self.volumes.get_mounts():
+            if mount.get_root().get_uri() not in seen and mount.get_root().get_path():
+                self.drive(mount)
+        self.places.show_all()
+        if self.folder and not os.path.isdir(self.folder):
+            self.go(HOME, remember=False)
+
+    def drive(self, mount):
+        eject = ui.button(None, lambda: self.unmount(mount), "media-eject-symbolic", "Unmount before unplugging")
+        eject.set_relief(Gtk.ReliefStyle.NONE)
+        path = mount.get_root().get_path()
+        self.place(mount.get_name(), "drive-removable-media", lambda: self.go(path), eject)
+
+    def mount(self, volume):
+        def done(volume, result):
+            try:
+                volume.mount_finish(result)
+                if volume.get_mount():
+                    self.go(volume.get_mount().get_root().get_path())
+            except GLib.Error as error:
+                ui.message(self.win, "Cannot open the drive", error.message)
+
+        volume.mount(Gio.MountMountFlags.NONE, Gtk.MountOperation(parent=self.win), None, done)
+
+    def unmount(self, mount):
+        if self.folder and inside(self.folder, mount.get_root().get_path()):
+            self.go(HOME, remember=False)
+        self.status.set_text("Writing to the drive… do not unplug yet.")
+
+        def done(mount, result):
+            try:
+                mount.unmount_with_operation_finish(result)
+                self.status.set_text("It is safe to unplug the drive.")
+            except GLib.Error as error:
+                self.status.set_text("")
+                ui.message(self.win, "Still in use", error.message)
+
+        mount.unmount_with_operation(Gio.MountUnmountFlags.NONE, Gtk.MountOperation(parent=self.win), None, done)
+
+    # ---- moving about ----
+    def go(self, folder, remember=True):
+        folder = os.path.abspath(folder)
+        if not os.path.isdir(folder):
+            return
+        if remember and self.folder and folder != self.folder:
+            self.back.append(self.folder)
+        self.folder = folder
+        self.bar.set_title(os.path.basename(folder) or "/")
+        self.bar.set_subtitle(folder.replace(HOME, "~", 1))
+        if self.watch:
+            self.watch.cancel()
+        self.watch = Gio.File.new_for_path(folder).monitor_directory(Gio.FileMonitorFlags.NONE, None)
+        self.watch.connect("changed", self.changed)
+        self.reload()
+
+    def go_back(self):
+        if self.back:
+            self.go(self.back.pop(), remember=False)
+
+    def go_up(self):
+        self.go(os.path.dirname(self.folder))
+
+    def type_path(self):
+        path = self.ask("Go to folder", self.folder)
+        if path:
+            self.go(os.path.expanduser(path))
+
+    def toggle_hidden(self):
+        self.hidden = not self.hidden
+        self.reload()
+
+    def changed(self, *_):
+        if not self.pending:
+            self.pending = True
+            GLib.timeout_add(400, self.reload)
+
+    def reload(self):
+        self.pending = False
+        chosen = set(self.selected())
+        self.store.clear()
+        try:
+            entries = list(os.scandir(self.folder))
+        except OSError as error:
+            self.status.set_text(f"Cannot read this folder: {error.strerror}")
+            return False
+        for entry in entries:
+            if entry.name.startswith(".") and not self.hidden:
+                continue
+            try:
+                info = entry.stat(follow_symlinks=False)
+                is_dir = entry.is_dir()
+            except OSError:
+                continue
+            if is_dir:
+                icon = "folder"
+            else:
+                kind = Gio.content_type_guess(entry.name, None)[0]
+                icon = Gio.content_type_get_generic_icon_name(kind) or "text-x-generic"
+            row = self.store.append([entry.name, icon, "" if is_dir else human(info.st_size),
+                                     time.strftime("%Y-%m-%d %H:%M", time.localtime(info.st_mtime)),
+                                     entry.path, is_dir, 0 if is_dir else info.st_size, info.st_mtime])
+            if entry.path in chosen:
+                self.view.get_selection().select_iter(row)
+        self.status.set_text(f"{len(self.store)} items" + ("" if len(self.store) else " — empty folder"))
+        return False
+
+    def by_name(self, model, a, b, _):
+        left, right = model[a], model[b]
+        x = (not left[ISDIR], left[NAME].lower())
+        y = (not right[ISDIR], right[NAME].lower())
+        return (x > y) - (x < y)
+
+    # ---- acting on files ----
+    def selected(self):
+        model, rows = self.view.get_selection().get_selected_rows()
+        return [model[row][PATH] for row in rows]
+
+    def open(self, path):
+        if os.path.isdir(path):
+            return self.go(path)
+        kind = Gio.content_type_guess(path, None)[0]
+        app = Gio.AppInfo.get_default_for_type(kind, False)
+        if not app and Gio.content_type_is_a(kind, "text/plain"):
+            app = Gio.DesktopAppInfo.new("lethe-edit.desktop")
+        if not app:
+            return ui.message(self.win, "Nothing opens this kind of file", kind)
+        try:
+            app.launch([Gio.File.new_for_path(path)], None)
+        except GLib.Error as error:
+            ui.message(self.win, "Cannot open it", error.message)
+
+    def clicked(self, view, event):
+        if event.button != 3:
+            return False
+        hit = view.get_path_at_pos(int(event.x), int(event.y))
+        if hit and not view.get_selection().path_is_selected(hit[0]):
+            view.get_selection().unselect_all()
+            view.get_selection().select_path(hit[0])
+        elif not hit:
+            view.get_selection().unselect_all()
+        chosen = self.selected()
+        items = [("New folder", self.new_folder), ("Paste", self.paste)]
+        if chosen:
+            items = [("Open", lambda: self.open(chosen[0])),
+                     ("Open in Text Editor", lambda: subprocess.Popen(["lethe-edit", chosen[0]])),
+                     ("Remove metadata…", lambda: subprocess.Popen(["lethe-clean", *chosen])),
+                     ("Copy", lambda: self.hold(False)), ("Cut", lambda: self.hold(True)),
+                     ("Rename…", self.rename), ("Delete…", self.delete)] + items
+        menu = Gtk.Menu()
+        for name, action in items:
+            item = Gtk.MenuItem(label=name)
+            item.connect("activate", lambda _, action=action: action())
+            menu.append(item)
+        menu.show_all()
+        menu.popup_at_pointer(event)
+        return True
+
+    def ask(self, title, value=""):
+        box = Gtk.MessageDialog(transient_for=self.win, modal=True, text=title)
+        entry = Gtk.Entry(text=value, activates_default=True, width_chars=40)
+        box.get_message_area().add(entry)
+        box.add_button("Cancel", Gtk.ResponseType.CANCEL)
+        box.add_button("OK", Gtk.ResponseType.OK)
+        box.set_default_response(Gtk.ResponseType.OK)
+        box.show_all()
+        answer = entry.get_text() if box.run() == Gtk.ResponseType.OK else None
+        box.destroy()
+        return answer
+
+    def valid(self, name):
+        if name and "/" not in name and name not in (".", ".."):
+            return True
+        if name is not None:
+            ui.message(self.win, "That is not a usable name")
+        return False
+
+    def new_folder(self):
+        name = self.ask("New folder", "New folder")
+        if self.valid(name):
+            try:
+                os.mkdir(free_name(self.folder, name))
+            except OSError as error:
+                ui.message(self.win, "Not created", error.strerror)
+
+    def rename(self):
+        chosen = self.selected()
+        if len(chosen) != 1:
+            return
+        name = self.ask("Rename", os.path.basename(chosen[0]))
+        if self.valid(name) and name != os.path.basename(chosen[0]):
+            target = os.path.join(self.folder, name)
+            if os.path.lexists(target):
+                return ui.message(self.win, "That name is taken")
+            try:
+                os.rename(chosen[0], target)
+            except OSError as error:
+                ui.message(self.win, "Not renamed", error.strerror)
+
+    def hold(self, cut):
+        self.clip, self.cut = self.selected(), cut
+        if self.clip:
+            self.status.set_text(f"{len(self.clip)} to {'move' if cut else 'copy'}. Go to a folder and paste.")
+
+    def paste(self):
+        sources, folder, cut = list(self.clip), self.folder, self.cut
+        if not sources:
+            return
+        if any(os.path.isdir(s) and not os.path.islink(s) and inside(folder, s) for s in sources):
+            return ui.message(self.win, "A folder cannot go into itself")
+        if cut:
+            self.clip = []
+
+        def work():
+            for source in sources:
+                if cut and os.path.dirname(source) == folder:
+                    continue
+                target = free_name(folder, os.path.basename(source))
+                if cut:
+                    try:
+                        os.rename(source, target)
+                    except OSError:  # another drive: copy, then remove
+                        copy(source, target)
+                        remove(source)
+                else:
+                    copy(source, target)
+
+        self.in_background("Copying…" if not cut else "Moving…", work)
+
+    def delete(self):
+        chosen = self.selected()
+        if not chosen:
+            return
+        what = os.path.basename(chosen[0]) if len(chosen) == 1 else f"{len(chosen)} items"
+        if ui.confirm(self.win, f"Delete {what} for good?", "There is no wastebasket.", "Delete"):
+            self.in_background("Deleting…", lambda: [remove(path) for path in chosen])
+
+    def in_background(self, message, work):
+        self.status.set_text(message)
+
+        def safely():
+            try:
+                work()
+            except OSError as error:
+                return f"{error.strerror}: {error.filename}"
+
+        def done(error):
+            self.reload()
+            if error:
+                ui.message(self.win, "It did not all work", error)
+
+        ui.in_background(safely, done)
+
+
+arg = sys.argv[1] if len(sys.argv) > 1 else HOME
+Files(Gio.File.new_for_commandline_arg(arg).get_path() or HOME)
+Gtk.main()

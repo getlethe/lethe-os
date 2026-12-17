@@ -1,0 +1,7 @@
+[Unit]
+Description=Scramble typing rhythm
+
+[Service]
+ExecStartPre=-/usr/sbin/modprobe uinput
+ExecStart=/usr/local/sbin/lethe-jitter
+Restart=on-failure

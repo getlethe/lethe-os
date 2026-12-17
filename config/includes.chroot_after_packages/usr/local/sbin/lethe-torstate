@@ -1,0 +1,67 @@
+#!/usr/bin/python3 -I
+"""Publish whether Tor can really reach the network, for the panel shield.
+A running daemon proves nothing, so this looks a name up through Tor."""
+import os, random, socket, struct, subprocess, time
+
+STATE = "/run/lethe/tor-state"
+
+
+def bootstrap():
+    """Percent, from Tor's control socket. None if the daemon does not answer."""
+    try:
+        cookie = open("/run/tor/control.authcookie", "rb").read().hex()
+        with socket.socket(socket.AF_UNIX) as s:
+            s.settimeout(5)
+            s.connect("/run/tor/control")
+            s.sendall(f"AUTHENTICATE {cookie}\r\nGETINFO status/bootstrap-phase\r\nQUIT\r\n".encode())
+            reply = b""
+            while chunk := s.recv(4096):
+                reply += chunk
+        return int(reply.split(b"PROGRESS=")[1].split()[0])
+    except (OSError, IndexError, ValueError):
+        return None
+
+
+def reachable():
+    """Any real answer from Tor's DNSPort, even "no such name", came back from an exit."""
+    name = f"x{random.randrange(10**12)}".encode()
+    query = struct.pack("!6H", random.randrange(65536), 0x0100, 1, 0, 0, 0)
+    query += b"".join(bytes([len(p)]) + p for p in (name, b"torproject", b"org")) + b"\0" + struct.pack("!2H", 1, 1)
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+        s.settimeout(12)
+        try:
+            s.sendto(query, ("127.0.0.1", 9053))
+            answer = s.recv(512)
+        except OSError:
+            return False
+    return len(answer) > 3 and answer[3] & 15 in (0, 3)
+
+
+def publish(state):
+    os.makedirs("/run/lethe", mode=0o755, exist_ok=True)
+    with open(STATE + ".new", "w") as f:
+        os.fchmod(f.fileno(), 0o644)
+        f.write(state + "\n")
+    os.replace(STATE + ".new", STATE)
+
+
+def main():
+    misses, checked = 0, 0.0
+    state = "connecting 0"
+    while True:
+        percent = bootstrap()
+        route = subprocess.run(["ip", "-4", "route", "show", "default"], capture_output=True).stdout
+        if percent is None or not route:
+            state, checked = "off", 0.0
+        elif percent < 100:
+            state, checked = f"connecting {percent}", 0.0
+        elif time.time() - checked >= (5 if misses else 20):
+            misses = 0 if reachable() else misses + 1
+            checked = time.time()
+            # One slow circuit is not an outage.
+            state = "on" if not misses else "off" if misses >= 2 else state
+        publish(state)
+        time.sleep(3)
+
+
+main()

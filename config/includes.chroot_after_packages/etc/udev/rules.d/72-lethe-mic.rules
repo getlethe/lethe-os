@@ -1,0 +1,3 @@
+# A microphone's capture device only exists while switched on. Permissions would not do:
+# the sound server ignores a whole card, speakers included, if any part is unreadable.
+SUBSYSTEM=="sound", KERNEL=="pcmC*D*c", ACTION!="remove", TEST!="/run/lethe/mic-on", RUN+="/usr/bin/rm -f /dev/snd/%k"

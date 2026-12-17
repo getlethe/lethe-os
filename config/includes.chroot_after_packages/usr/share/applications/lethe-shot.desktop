@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=Screenshot
+Comment=
+Exec=lethe-shot
+Icon=applets-screenshooter
+Categories=Utility;Graphics;

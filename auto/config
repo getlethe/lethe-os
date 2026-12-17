@@ -1,0 +1,30 @@
+#!/bin/sh
+set -e
+ARCH="${ARCH:-amd64}"
+
+# page_poison is left out on purpose: the kernel would then disable init_on_free,
+# which also covers slab memory.
+params="boot=live components quiet splash noeject nopersistence noswap ip=frommedia"
+params="$params init_on_free=1 init_on_alloc=1 slab_nomerge page_alloc.shuffle=1 randomize_kstack_offset=on"
+params="$params ipv6.disable=1 systemd.swap=0 systemd.gpt_auto=0"
+params="$params live-config.noroot live-config.nottyautologin live-config.user-fullname=Lethe live-config.hostname=localhost live-config.timezone=Etc/UTC"
+
+lb config noauto \
+	--distribution trixie \
+	--architectures "$ARCH" \
+	--archive-areas "main non-free-firmware" \
+	--apt-recommends false \
+	--backports true \
+	--chroot-squashfs-compression-type zstd \
+	--security true \
+	--updates true \
+	--binary-images iso-hybrid \
+	--uefi-secure-boot enable \
+	--debian-installer none \
+	--memtest none \
+	--iso-volume LETHE_LIVE \
+	--iso-application Lethe \
+	--iso-publisher Lethe \
+	--bootappend-live "$params ${EXTRA_PARAMS:-}" \
+	--bootappend-live-failsafe "$params nomodeset noapic noapm nodma nomce nosmp nosplash ${EXTRA_PARAMS:-}" \
+	"$@"

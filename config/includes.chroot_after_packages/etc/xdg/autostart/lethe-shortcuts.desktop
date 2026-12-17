@@ -1,0 +1,5 @@
+[Desktop Entry]
+Type=Application
+Name=Lethe shortcuts
+Exec=xfconf-query -c xfce4-keyboard-shortcuts -p "/commands/custom/<Super>l" -n -t string -s lethe-lock
+NoDisplay=true

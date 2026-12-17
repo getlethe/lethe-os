@@ -1,0 +1,140 @@
+#!/usr/bin/python3
+"""Volume: outputs, microphone and each program."""
+import json, os, subprocess
+import sys
+sys.path.insert(0, "/usr/local/lib/lethe")
+from lethe_ui import Gdk, GLib, Gtk, Gio
+import lethe_ui as ui
+
+ENV = dict(os.environ, LC_ALL="C.UTF-8")
+
+
+def pactl(*args):
+    return subprocess.run(["pactl", *args], capture_output=True, text=True, env=ENV, timeout=10).stdout.strip()
+
+
+def listed(kind):
+    try:
+        return json.loads(pactl("--format=json", "list", kind))
+    except ValueError:
+        return []
+
+
+def level(item):
+    values = [int(c["value_percent"].rstrip("%")) for c in item.get("volume", {}).values()]
+    return max(values) if values else 0
+
+
+def read():
+    """[(section, pactl noun, key, title, volume, muted, is default)]"""
+    found = []
+    for section, plural, noun in (("Output", "sinks", "sink"), ("Microphone", "sources", "source")):
+        default = pactl("get-default-" + noun)
+        for item in listed(plural):
+            if not item["name"].endswith(".monitor"):
+                found.append((section, noun, item["name"], item.get("description") or item["name"], level(item),
+                              item["mute"], item["name"] == default))
+    for item in listed("sink-inputs"):
+        props = item.get("properties", {})
+        found.append(("Programs", "sink-input", str(item["index"]),
+                      props.get("application.name") or props.get("media.name") or "Program", level(item),
+                      item["mute"], False))
+    return found
+
+
+class Sound:
+    def __init__(self):
+        self.win = ui.window("Sound", 560, 420, "multimedia-volume-control")
+        ui.header(self.win, "Sound")
+        scroll = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER)
+        self.box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8, border_width=22)
+        scroll.add(self.box)
+        self.win.add(scroll)
+        self.shape, self.rows, self.filling, self.pending = None, {}, False, False
+        self.win.connect("destroy", self.quit)
+        ui.shortcuts(self.win, {"Escape": self.win.destroy})
+        self.events = subprocess.Popen(["pactl", "subscribe"], stdout=subprocess.PIPE, env=ENV)
+        GLib.io_add_watch(self.events.stdout.fileno(), GLib.PRIORITY_DEFAULT, GLib.IO_IN, self.event)
+        self.refresh()
+        self.win.show_all()
+
+    def quit(self, *_):
+        self.events.kill()
+        Gtk.main_quit()
+
+    def event(self, fd, _):
+        if not os.read(fd, 65536):
+            return False
+        if not self.pending:
+            self.pending = True
+            GLib.timeout_add(150, self.refresh)
+        return True
+
+    def refresh(self):
+        self.pending = False
+        found = read()
+        shape = [(f[0], f[2], f[3], f[6]) for f in found]
+        self.filling = True
+        if shape != self.shape:
+            self.shape = shape
+            self.build(found)
+        else:
+            for _, noun, key, _, volume, muted, _ in found:
+                scale, mute = self.rows[(noun, key)]
+                if not scale.has_grab():
+                    scale.set_value(volume)
+                mute.set_active(muted)
+        self.filling = False
+        return False
+
+    def build(self, found):
+        for child in self.box.get_children():
+            child.destroy()
+        self.rows = {}
+        for section in ("Output", "Microphone", "Programs"):
+            items = [f for f in found if f[0] == section]
+            self.box.add(ui.label(section, "lethe-title"))
+            if not items:
+                self.box.add(ui.label({"Output": "No speaker found.", "Programs": "Nothing is playing.",
+                                       "Microphone": "Off. Switch it on in Lethe Settings, Privacy."}[section], "lethe-dim"))
+                if section == "Microphone":
+                    button = ui.button("Open Lethe Settings", lambda: subprocess.Popen(["lethe-settings", "privacy"]))
+                    button.set_halign(Gtk.Align.START)
+                    self.box.add(button)
+            group = None
+            for _, noun, key, title, volume, muted, default in items:
+                top = Gtk.Box(spacing=10)
+                if noun != "sink-input" and len(items) > 1:
+                    name = Gtk.RadioButton.new_with_label_from_widget(group, title)
+                    group = group or name
+                    name.set_active(default)
+                    name.connect("toggled", self.choose, noun, key)
+                else:
+                    name = ui.label(title)
+                top.pack_start(name, True, True, 0)
+                mute = Gtk.ToggleButton(label="Mute", active=muted)
+                mute.connect("toggled", self.mute, noun, key)
+                top.pack_end(mute, False, False, 0)
+                scale = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, 0, 100, 1)
+                scale.set_value(volume)
+                scale.connect("value-changed", self.volume, noun, key)
+                self.box.add(top)
+                self.box.add(scale)
+                self.rows[(noun, key)] = (scale, mute)
+        self.box.show_all()
+
+    def choose(self, button, noun, key):
+        if button.get_active() and not self.filling:
+            pactl("set-default-" + noun, key)
+
+    def mute(self, button, noun, key):
+        if not self.filling:
+            pactl(f"set-{noun}-mute", key, "1" if button.get_active() else "0")
+
+    def volume(self, scale, noun, key):
+        if not self.filling:
+            pactl(f"set-{noun}-volume", key, f"{int(scale.get_value())}%")
+
+
+Sound()
+Gtk.main()

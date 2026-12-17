@@ -1,0 +1,24 @@
+[Default Applications]
+text/plain=lethe-edit.desktop
+text/markdown=lethe-edit.desktop
+text/x-python=lethe-edit.desktop
+application/x-shellscript=lethe-edit.desktop
+text/x-csrc=lethe-edit.desktop
+text/x-log=lethe-edit.desktop
+image/png=lethe-view.desktop
+image/jpeg=lethe-view.desktop
+image/gif=lethe-view.desktop
+image/bmp=lethe-view.desktop
+image/svg+xml=lethe-view.desktop
+image/webp=lethe-view.desktop
+image/tiff=lethe-view.desktop
+inode/directory=lethe-files.desktop
+text/html=lethe-edit.desktop
+application/zip=lethe-archive.desktop
+application/x-tar=lethe-archive.desktop
+application/x-compressed-tar=lethe-archive.desktop
+application/x-bzip-compressed-tar=lethe-archive.desktop
+application/x-xz-compressed-tar=lethe-archive.desktop
+application/gzip=lethe-archive.desktop
+application/x-bzip2=lethe-archive.desktop
+application/x-xz=lethe-archive.desktop

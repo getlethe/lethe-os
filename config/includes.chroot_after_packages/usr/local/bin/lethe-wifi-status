@@ -1,0 +1,17 @@
+#!/bin/sh
+# Panel network icon, run by xfce4-genmon-plugin.
+line=$(nmcli -t -f IN-USE,SIGNAL,SSID device wifi list --rescan no 2>/dev/null | grep -m1 '^\*')
+if [ -n "$line" ]; then
+	rest=${line#??}
+	signal=${rest%%:*}
+	case $((signal / 25)) in 0) bars=weak ;; 1) bars=ok ;; 2) bars=good ;; *) bars=excellent ;; esac
+	icon=network-wireless-signal-$bars-symbolic
+	text="Wi-Fi: $(printf '%s' "${rest#*:}" | sed 's/\\:/:/g; s/&/\&amp;/g; s/</\&lt;/g; s/>/\&gt;/g')"
+elif nmcli -t -f TYPE,STATE device 2>/dev/null | grep -q '^ethernet:connected'; then
+	icon=network-wired-symbolic text="Wired network"
+else
+	icon=network-wireless-offline-symbolic text="No network"
+fi
+echo "<icon>$icon</icon>"
+echo "<iconclick>/usr/local/bin/lethe-wifi</iconclick>"
+echo "<tool>$text</tool>"

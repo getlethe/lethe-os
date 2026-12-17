@@ -1,0 +1,16 @@
+[PlankTheme]
+TopRoundness=0
+BottomRoundness=0
+LineWidth=0
+OuterStrokeColor=0;;0;;0;;0
+FillStartColor=0;;0;;0;;0
+FillEndColor=0;;0;;0;;0
+InnerStrokeColor=0;;0;;0;;0
+
+[PlankDockTheme]
+HorizPadding=1.0
+TopPadding=1.0
+BottomPadding=1.5
+ItemPadding=3.0
+IndicatorSize=5
+IconShadowSize=0

@@ -1,0 +1,95 @@
+#!/usr/bin/python3
+"""A narrow door to Tor's control port: onion services only.
+The real control port would let any program ask Tor for your real address."""
+import asyncio, re, sys
+
+COOKIE = "/run/tor/control.authcookie"
+CONTROL = "/run/tor/control"
+# Nothing about circuits or relays: the first hop of a circuit is your guard or bridge.
+GETINFO = re.compile(r"version|status/(bootstrap-phase|circuit-established)|onions/(current|detached)"
+                     r"|net/listeners/socks")
+EVENTS = {"HS_DESC", "STATUS_CLIENT", "NETWORK_LIVENESS", "SIGNAL"}
+# Stem subscribes to these on its own. They reveal bridges and the real address:
+# accept the request, never pass it to Tor.
+SILENT = {"CONF_CHANGED", "STATUS_SERVER"}
+GETCONF = {"disablenetwork", "hiddenservicesinglehopmode", "hiddenservicenonanonymousmode"}
+# An onion service may only point at OnionShare's own range of local ports (17600-17650),
+# never at another service on this computer.
+# "Port=1,1" is the probe it makes to see whether private services work.
+TARGET = re.compile(r"Port=1,1|Port=\d{1,5},(127\.0\.0\.1:)?176([0-4]\d|50)", re.I)
+
+
+def allowed(line):
+    words = line.split()
+    command, args = words[0].upper(), words[1:]
+    if command == "GETINFO":
+        return bool(args) and all(GETINFO.fullmatch(a) for a in args)
+    if command == "SETEVENTS":
+        return all(a.upper() in EVENTS | SILENT for a in args)
+    if command == "GETCONF":
+        return bool(args) and all(a.lower() in GETCONF for a in args)
+    if command == "ADD_ONION":
+        ports = [a for a in args[1:] if a.lower().startswith("port=")]
+        # A detached service would outlive the program that asked for it.
+        detach = any(a.lower().startswith("flags=") and "detach" in a.lower() for a in args)
+        return bool(ports) and not detach and all(TARGET.fullmatch(p) for p in ports)
+    return command in ("DEL_ONION", "QUIT")
+
+
+async def serve(reader, writer):
+    tor_in, tor_out = await asyncio.open_unix_connection(CONTROL)
+    with open(COOKIE, "rb") as f:
+        tor_out.write(b"AUTHENTICATE " + f.read().hex().encode() + b"\r\n")
+    if not (await tor_in.readline()).startswith(b"250"):
+        writer.close()
+        return
+
+    async def replies():
+        while data := await tor_in.read(65536):
+            writer.write(data)
+            await writer.drain()
+        writer.close()
+
+    pump = asyncio.create_task(replies())
+    greeted = False
+    try:
+        while raw := await reader.readline():
+            line = raw.decode("ascii", "replace").rstrip("\r\n")
+            command = line.split(" ", 1)[0].upper()
+            if not line.strip():
+                continue
+            # A web page can make a browser send HTTP here: hang up unless the
+            # client starts the way a Tor controller does.
+            if not greeted and command not in ("PROTOCOLINFO", "AUTHENTICATE"):
+                break
+            greeted = True
+            if command == "PROTOCOLINFO":
+                writer.write(b'250-PROTOCOLINFO 1\r\n250-AUTH METHODS=NULL\r\n'
+                             b'250-VERSION Tor="0.4.8.0"\r\n250 OK\r\n')
+            elif command == "AUTHENTICATE":
+                writer.write(b"250 OK\r\n")
+            elif allowed(line):
+                if command == "SETEVENTS":
+                    line = " ".join(w for w in line.split() if w.upper() not in SILENT)
+                tor_out.write(line.encode() + b"\r\n")
+                await tor_out.drain()
+            else:
+                print("refused:", command, line.split(" ")[1:2], file=sys.stderr, flush=True)
+                writer.write(b"510 Command filtered by Lethe\r\n")
+            await writer.drain()
+    except (ConnectionError, ValueError):
+        pass
+    finally:
+        pump.cancel()
+        tor_out.close()
+        writer.close()
+
+
+async def main():
+    server = await asyncio.start_server(serve, "127.0.0.1", 9051)
+    async with server:
+        await server.serve_forever()
+
+
+if __name__ == "__main__":
+    asyncio.run(main())

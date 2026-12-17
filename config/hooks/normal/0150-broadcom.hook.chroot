@@ -1,0 +1,31 @@
+#!/bin/sh
+# Optional: if the driver does not build for this kernel, the image is still made without it.
+set -eu
+[ "$(dpkg --print-architecture)" = amd64 ] || exit 0
+kver=$(ls /lib/modules | sort -V | tail -1)
+list=/etc/apt/sources.list.d/lethe-broadcom.list
+echo "deb http://deb.debian.org/debian trixie-backports non-free" > "$list"
+installed() { dpkg-query -W -f '${db:Status-Abbrev} ${Package}\n' | awk '$1!="un"{print $2}' | sort; }
+installed > /tmp/before
+if apt-get update -q &&
+	apt-get install -y -q --no-install-recommends -t trixie-backports "linux-headers-$kver" broadcom-sta-dkms; then
+	ko=$(find "/lib/modules/$kver/updates" -name 'wl.ko*' 2>/dev/null | head -1)
+	if [ -n "$ko" ]; then
+		install -D -m 644 "$ko" "/lib/modules/$kver/extra/$(basename "$ko")"
+	fi
+fi
+installed > /tmp/after
+added=$(comm -13 /tmp/before /tmp/after)
+[ -z "$added" ] || apt-get purge -y -q $added
+rm -f "$list" /tmp/before /tmp/after
+apt-get update -q || true
+depmod "$kver"
+if [ -z "$(find "/lib/modules/$kver/extra" -name 'wl.ko*' 2>/dev/null)" ]; then
+	echo "W: lethe: Broadcom wl driver did not build for $kver; image has no support for it" >&2
+	exit 0
+fi
+echo "lethe: Broadcom wl driver built for $kver"
+# wl claims every Broadcom card by class. Load it only for those the open drivers cannot run.
+echo "blacklist wl" > /etc/modprobe.d/lethe-broadcom.conf
+echo 'ACTION=="add", SUBSYSTEM=="pci", ATTR{vendor}=="0x14e4", ATTR{device}=="0x43a0|0x43b1", RUN+="/usr/sbin/modprobe wl"' \
+	> /etc/udev/rules.d/80-lethe-broadcom.rules

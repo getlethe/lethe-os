@@ -1,0 +1,1 @@
+user ALL=(root) NOPASSWD: /usr/local/sbin/lethe-vault open /dev/*, /usr/local/sbin/lethe-vault create /dev/*, /usr/local/sbin/lethe-vault close

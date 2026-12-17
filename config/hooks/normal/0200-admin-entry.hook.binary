@@ -1,0 +1,62 @@
+#!/bin/sh
+set -e
+python3 - <<'PY'
+import hashlib, os, re, secrets
+
+if os.path.exists("boot/grub/grub.cfg"):
+    s = open("boot/grub/grub.cfg").read()
+    s = re.sub(r'"Live system \([a-z0-9]+ fail-safe mode\)"', '"Lethe (safe graphics)"', s)
+    s = re.sub(r'"Live system \([a-z0-9]+\)"', '"Lethe"', s)
+    open("boot/grub/grub.cfg", "w").write(s)
+
+def variant(entry, suffix, change):
+    entry = change(entry)
+    entry = re.sub(r'(menuentry\s+"|menu label\s+\^?)([^"\n]*)', r"\1\2 (" + suffix + ")", entry, count=1)
+    entry = re.sub(r"^(label\s+\S+)", r"\1-" + suffix.split()[0], entry, flags=re.M)
+    entry = re.sub(r"^\s*menu default\n", "", entry, flags=re.M)
+    return entry.replace("--hotkey=l", "")
+
+def add(path, pattern):
+    if not os.path.exists(path):
+        return
+    text = open(path).read()
+    found = re.search(pattern, text, re.M | re.S)
+    if not found:
+        raise SystemExit(f"no live entry found in {path}")
+    live = found.group(0)
+    extra = [
+        variant(live, "keyboard fix", lambda e: e.replace("live-config.noroot", "live-config.noroot i8042.reset i8042.nomux i8042.nopnp=1 i8042.dumbkbd=1")),
+        variant(live, "load into RAM", lambda e: e.replace(" components ", " components toram ")),
+        variant(live, "restricted network", lambda e: e.replace("live-config.noroot", "live-config.noroot lethe.network-tools")),
+    ]
+    block = "\n" + "\n\n".join(extra) + "\n\n"
+    # Above the GRUB utilities submenu; at the end where there is none.
+    at = text.find("submenu 'Utilities")
+    at = len(text) if at < 0 else at
+    with open(path, "w") as f:
+        f.write(text[:at] + block + text[at:])
+
+add("boot/grub/grub.cfg", r"^menuentry [^\n]*\{.*?^\}")
+add("isolinux/live.cfg", r"^label .*?^\s*append [^\n]*")
+
+# Nobody at the keyboard may edit a boot line (for example to get root). The password is
+# random and thrown away; the entries themselves boot without one.
+if os.path.exists("boot/grub/grub.cfg"):
+    salt = os.urandom(32)
+    key = hashlib.pbkdf2_hmac("sha512", secrets.token_hex(32).encode(), salt, 10000, 64)
+    s = open("boot/grub/grub.cfg").read()
+    s = re.sub(r"^(\s*(?:menuentry|submenu)\b[^\n]*?)\s*\{", r"\1 --unrestricted {", s, flags=re.M)
+    lock = ('set superusers="lethe"\n'
+            f"password_pbkdf2 lethe grub.pbkdf2.sha512.10000.{salt.hex().upper()}.{key.hex().upper()}\n")
+    open("boot/grub/grub.cfg", "w").write(lock + s)
+if os.path.exists("isolinux/live.cfg"):
+    s = open("isolinux/live.cfg").read()
+    open("isolinux/live.cfg", "w").write("allowoptions 0\nnoescape 1\n" + s)
+
+# GRUB cannot centre menu text: pad every title to the width of the menu box.
+if os.path.exists("boot/grub/grub.cfg"):
+    s = open("boot/grub/grub.cfg").read()
+    s = re.sub(r'^(menuentry|submenu)(\s+)(["\'])(Lethe[^"\']*|Utilities\.\.\.)\3',
+               lambda m: f"{m[1]}{m[2]}{m[3]}{m[4].center(35).rstrip()}{m[3]}", s, flags=re.M)
+    open("boot/grub/grub.cfg", "w").write(s)
+PY

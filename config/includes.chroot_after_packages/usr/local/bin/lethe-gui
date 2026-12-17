@@ -1,0 +1,109 @@
+#!/usr/bin/python3
+"""Lethe's small dialogs: power, lock password, image age."""
+import json, os, subprocess, sys, time, urllib.request
+
+
+def tor_ip():
+    with urllib.request.urlopen("https://check.torproject.org/api/ip", timeout=45) as r:
+        reply = json.load(r)
+    return reply["IP"], reply["IsTor"]
+
+
+def message(Gtk, text, detail):
+    box = Gtk.MessageDialog(buttons=Gtk.ButtonsType.CLOSE, text=text)
+    box.set_title("Lethe")
+    box.set_position(Gtk.WindowPosition.CENTER)
+    box.format_secondary_text(detail)
+    box.run()
+    box.destroy()
+
+
+def helper(*args, text=None):
+    return subprocess.run(["sudo", "-n", "/usr/local/sbin/" + args[0], *args[1:]],
+                          input=text, capture_output=True, text=True)
+
+
+def lockset(Gtk):
+    """Ask for this session's screen lock password. Exit status 1 if none was set."""
+    dialog = Gtk.Dialog(title="Lock screen")
+    dialog.set_position(Gtk.WindowPosition.CENTER)
+    box = dialog.get_content_area()
+    box.set_border_width(20)
+    box.set_spacing(10)
+    box.add(Gtk.Label(label="Choose a password for this session.\nUnlocking needs a real keyboard.\n\nAfter pressing Lock, hold both Shift keys.", xalign=0))
+    first = Gtk.Entry(visibility=False, placeholder_text="Password (4 or more characters)")
+    again = Gtk.Entry(visibility=False, placeholder_text="Repeat", activates_default=True)
+    box.add(first)
+    box.add(again)
+    dialog.add_button("Cancel", Gtk.ResponseType.CANCEL)
+    dialog.add_button("_Lock", Gtk.ResponseType.OK)
+    dialog.set_default_response(Gtk.ResponseType.OK)
+    dialog.show_all()
+    done = False
+    while not done and dialog.run() == Gtk.ResponseType.OK:
+        if first.get_text() != again.get_text():
+            message(Gtk, "The passwords differ", "Type the same one twice.")
+            continue
+        result = helper("lethe-switch", "lockpass", text=first.get_text() + "\n")
+        done = result.returncode == 0
+        if not done:
+            message(Gtk, "Not set", result.stderr.strip())
+    dialog.destroy()
+    while Gtk.events_pending():
+        Gtk.main_iteration()
+    sys.exit(0 if done else 1)
+
+
+def main():
+    # Installed in place of xfce4-session-logout too, so any logout path lands on "power".
+    mode = sys.argv[1] if sys.argv[1:2] and sys.argv[1] in ("ip", "bridges", "portal", "age", "privacy", "lockset") else "power"
+    if mode == "age":
+        days = int((time.time() - int(open("/etc/lethe-build").read())) // 86400)
+        if days < 30:
+            return
+    if mode == "ip" and "--print" in sys.argv:
+        print(*tor_ip())
+        return
+    page = {"ip": "tor", "bridges": "bridges", "portal": "portal", "privacy": "privacy"}.get(mode)
+    if page:
+        os.execv("/usr/local/bin/lethe-settings", ["lethe-settings", page])
+
+    import gi
+    gi.require_version("Gtk", "3.0")
+    from gi.repository import Gtk
+
+    if mode == "lockset":
+        return lockset(Gtk)
+    if mode == "age":
+        return message(Gtk, f"This Lethe image is {days} days old",
+                       "Security fixes only arrive when you build a new image.")
+
+    dialog = Gtk.Dialog(title="Lethe")
+    dialog.set_position(Gtk.WindowPosition.CENTER)
+    dialog.set_resizable(False)
+    dialog.set_keep_above(True)
+    box = dialog.get_content_area()
+    box.set_spacing(8)
+    box.set_border_width(24)
+    big, small = Gtk.Label(), Gtk.Label()
+    big.set_markup("<span size='x-large' weight='light'>End this session?</span>")
+    small.set_text("Restarting or shutting down erases everything.")
+    box.add(big)
+    box.add(small)
+    dialog.add_button("Cancel", Gtk.ResponseType.CANCEL)
+    dialog.add_button("_Restart", 1)
+    dialog.add_button("_Shut down", 2)
+    dialog.set_default_response(Gtk.ResponseType.CANCEL)
+
+    def answer(_, response):
+        if response in (1, 2):
+            subprocess.run(["systemctl", "reboot" if response == 1 else "poweroff"])
+        Gtk.main_quit()
+
+    dialog.connect("response", answer)
+    dialog.show_all()
+    Gtk.main()
+
+
+if __name__ == "__main__":
+    main()

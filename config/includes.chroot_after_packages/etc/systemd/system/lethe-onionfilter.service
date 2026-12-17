@@ -1,0 +1,17 @@
+[Unit]
+Description=Filtered Tor control port
+After=tor@default.service
+
+[Service]
+ExecStart=/usr/local/sbin/lethe-onionfilter
+DynamicUser=yes
+SupplementaryGroups=debian-tor
+IPAddressDeny=any
+IPAddressAllow=localhost
+RestrictAddressFamilies=AF_UNIX AF_INET
+ProtectSystem=strict
+ProtectHome=yes
+Restart=on-failure
+
+[Install]
+WantedBy=multi-user.target

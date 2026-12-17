@@ -1,0 +1,11 @@
+#!/bin/sh
+# Panel shield, run by xfce4-genmon-plugin. lethe-torstate does the real checking.
+read -r state percent 2>/dev/null < /run/lethe/tor-state || state=off
+case "$state" in
+on) icon=on text="Connected through Tor" ;;
+connecting) icon=wait text="Tor is connecting (${percent:-0}%)" ;;
+*) icon=off text="Not connected to Tor" ;;
+esac
+echo "<img>/usr/share/lethe/tor-$icon.svg</img>"
+echo "<click>/usr/local/bin/lethe-gui ip</click>"
+echo "<tool>$text. Click to see your IP.</tool>"

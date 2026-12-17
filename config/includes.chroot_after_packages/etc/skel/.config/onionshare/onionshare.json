@@ -1,0 +1,9 @@
+{
+ "connection_type": "control_port",
+ "control_port_address": "127.0.0.1",
+ "control_port_port": 9051,
+ "socks_address": "127.0.0.1",
+ "socks_port": 9050,
+ "auth_type": "no_auth",
+ "auto_connect": true
+}

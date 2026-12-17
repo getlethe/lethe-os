@@ -1,0 +1,118 @@
+#!/usr/bin/python3
+"""Picture viewer. It never changes a file."""
+import os, subprocess
+import sys
+sys.path.insert(0, "/usr/local/lib/lethe")
+from lethe_ui import Gdk, GLib, Gtk, GdkPixbuf, Gio
+import lethe_ui as ui
+
+TYPES = (".png", ".jpg", ".jpeg", ".gif", ".bmp", ".svg", ".webp", ".tif", ".tiff")
+
+
+class Viewer:
+    def __init__(self, path=None):
+        self.files, self.at, self.pixbuf, self.zoom = [], 0, None, None  # zoom None: fit
+        self.win = ui.window("Pictures", 900, 640, "image-x-generic")
+        self.bar = ui.header(self.win, "Pictures")
+        self.bar.pack_start(ui.button("Open", self.open))
+        for icon, action, tip in (("go-previous", lambda: self.step(-1), "Previous"),
+                                  ("go-next", lambda: self.step(1), "Next")):
+            self.bar.pack_start(ui.button(None, action, icon, tip))
+        for icon, action, tip in (("object-rotate-right", self.rotate, "Turn (view only)"),
+                                  ("zoom-in", lambda: self.scale(1.25), "Larger"),
+                                  ("zoom-original", self.fit, "Fit to window"),
+                                  ("zoom-out", lambda: self.scale(0.8), "Smaller")):
+            self.bar.pack_end(ui.button(None, action, icon, tip))
+        if not os.environ.get("LETHE_BOX"):  # the cleaner is not inside the sandbox
+            self.bar.pack_end(ui.button("Metadata", self.metadata, tip="See or remove hidden details"))
+        self.image = Gtk.Image()
+        self.scroll = Gtk.ScrolledWindow(vexpand=True)
+        self.scroll.add(self.image)
+        self.scroll.connect("size-allocate", lambda *_: self.zoom is None and GLib.idle_add(self.draw))
+        self.win.add(self.scroll)
+        self.win.connect("destroy", Gtk.main_quit)
+        self.drawn = None
+        ui.shortcuts(self.win, {"Left": lambda: self.step(-1), "Right": lambda: self.step(1),
+                                "space": lambda: self.step(1), "plus": lambda: self.scale(1.25),
+                                "minus": lambda: self.scale(0.8), "0": self.fit, "r": self.rotate,
+                                "<Primary>o": self.open, "F11": self.fullscreen, "Escape": self.win.unfullscreen})
+        self.full = False
+        self.win.show_all()
+        if path:
+            self.load(os.path.abspath(path))
+        else:
+            self.bar.set_subtitle("Open a picture")
+
+    def load(self, path):
+        folder = os.path.dirname(path)
+        try:
+            self.files = sorted((os.path.join(folder, n) for n in os.listdir(folder) if n.lower().endswith(TYPES)),
+                                key=str.lower)
+        except OSError:
+            self.files = []
+        if path not in self.files:
+            self.files.append(path)
+        self.at = self.files.index(path)
+        self.show()
+
+    def show(self):
+        path = self.files[self.at]
+        try:
+            self.pixbuf = GdkPixbuf.Pixbuf.new_from_file(path).apply_embedded_orientation()
+        except GLib.Error as error:
+            self.pixbuf = None
+            self.image.set_from_icon_name("image-missing", Gtk.IconSize.DIALOG)
+            self.bar.set_subtitle(f"Cannot show it: {error.message}")
+        self.bar.set_title(os.path.basename(path))
+        self.zoom, self.drawn = None, None
+        self.draw()
+
+    def draw(self):
+        if not self.pixbuf:
+            return False
+        width, height = self.pixbuf.get_width(), self.pixbuf.get_height()
+        area = self.scroll.get_allocation()
+        factor = self.zoom or min(1.0, max(area.width - 4, 1) / width, max(area.height - 4, 1) / height)
+        size = (max(1, int(width * factor)), max(1, int(height * factor)))
+        if size != self.drawn:
+            self.drawn = size
+            self.image.set_from_pixbuf(self.pixbuf.scale_simple(*size, GdkPixbuf.InterpType.BILINEAR))
+            self.bar.set_subtitle(f"{width} × {height}  ·  {factor:.0%}  ·  {self.at + 1} of {len(self.files)}")
+        return False
+
+    def step(self, by):
+        if self.files:
+            self.at = (self.at + by) % len(self.files)
+            self.show()
+
+    def scale(self, by):
+        if self.pixbuf and self.drawn:
+            self.zoom = min(8.0, max(0.05, self.drawn[0] / self.pixbuf.get_width() * by))
+            self.draw()
+
+    def fit(self):
+        self.zoom, self.drawn = None, None
+        self.draw()
+
+    def rotate(self):
+        if self.pixbuf:
+            self.pixbuf = self.pixbuf.rotate_simple(GdkPixbuf.PixbufRotation.CLOCKWISE)
+            self.drawn = None
+            self.draw()
+
+    def fullscreen(self):
+        self.full = not self.full
+        (self.win.fullscreen if self.full else self.win.unfullscreen)()
+
+    def open(self):
+        path = ui.choose_file(self.win, "Open a picture", folder=os.path.expanduser("~"))
+        if path:
+            self.load(path)
+
+    def metadata(self):
+        if self.files:
+            subprocess.Popen(["lethe-clean", self.files[self.at]])
+
+
+Viewer(sys.argv[1] if len(sys.argv) > 1 else None)
+Gtk.main()

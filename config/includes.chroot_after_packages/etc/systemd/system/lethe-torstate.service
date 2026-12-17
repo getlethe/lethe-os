@@ -1,0 +1,10 @@
+[Unit]
+Description=Tor reachability for the panel shield
+After=tor@default.service
+
+[Service]
+ExecStart=/usr/local/sbin/lethe-torstate
+Restart=always
+
+[Install]
+WantedBy=multi-user.target

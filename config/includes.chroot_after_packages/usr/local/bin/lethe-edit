@@ -1,0 +1,156 @@
+#!/usr/bin/python3
+"""Text editor."""
+import os, stat, tempfile
+import sys
+sys.path.insert(0, "/usr/local/lib/lethe")
+from lethe_ui import Gdk, GLib, Gtk, GdkPixbuf, Gio
+import lethe_ui as ui
+
+import gi
+gi.require_version("GtkSource", "4")
+from gi.repository import GtkSource
+
+LIMIT = 5 << 20
+
+
+def kept(path):
+    return path and path.startswith(("/run/lethe-vault/", "/media/"))
+
+
+class Editor:
+    def __init__(self, path=None):
+        self.path = None
+        self.win = ui.window("Text Editor", 760, 560, "accessories-text-editor")
+        self.bar = ui.header(self.win, "Untitled")
+        for widget in (ui.button("Open", self.open), ui.button("New", self.new)):
+            self.bar.pack_start(widget)
+        self.bar.pack_end(ui.button("Save", self.save, suggested=True))
+        self.bar.pack_end(ui.button(None, self.save_as, "document-save-as", "Save as"))
+        self.bar.pack_end(ui.button(None, self.show_find, "edit-find", "Find"))
+
+        self.buffer = GtkSource.Buffer()
+        scheme = GtkSource.StyleSchemeManager.get_default().get_scheme("oblivion")
+        if scheme:
+            self.buffer.set_style_scheme(scheme)
+        self.view = GtkSource.View(buffer=self.buffer, monospace=True, show_line_numbers=True,
+                                   wrap_mode=Gtk.WrapMode.WORD_CHAR, left_margin=8, right_margin=8)
+        scroll = Gtk.ScrolledWindow(vexpand=True)
+        scroll.add(self.view)
+        self.find = Gtk.SearchEntry(placeholder_text="Find, then Enter for the next one")
+        self.find.connect("activate", lambda _: self.find_next())
+        self.find.connect("search-changed", lambda _: self.find_next(from_here=True))
+        self.finder = Gtk.Revealer()
+        self.finder.add(self.find)
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        box.add(self.finder)
+        box.add(scroll)
+        self.win.add(box)
+        self.buffer.connect("modified-changed", lambda _: self.retitle())
+        self.win.connect("delete-event", lambda *_: not self.discard_ok())
+        self.win.connect("destroy", Gtk.main_quit)
+        ui.shortcuts(self.win, {"<Primary>s": self.save, "<Primary><Shift>s": self.save_as, "<Primary>o": self.open,
+                                "<Primary>n": self.new, "<Primary>f": self.show_find,
+                                "Escape": lambda: (self.finder.set_reveal_child(False), self.view.grab_focus())})
+        self.retitle()
+        self.win.show_all()
+        if path:
+            self.load(os.path.abspath(path))
+        self.view.grab_focus()
+
+    def retitle(self):
+        name = os.path.basename(self.path) if self.path else "Untitled"
+        self.bar.set_title(("• " if self.buffer.get_modified() else "") + name)
+        self.bar.set_subtitle("Kept on the drive" if kept(self.path) else "In memory only: gone at shutdown")
+
+    def text(self):
+        return self.buffer.get_text(*self.buffer.get_bounds(), True)
+
+    def put(self, text):
+        self.buffer.begin_not_undoable_action()
+        self.buffer.set_text(text)
+        self.buffer.end_not_undoable_action()
+        self.buffer.set_modified(False)
+        self.buffer.place_cursor(self.buffer.get_start_iter())
+
+    def load(self, path):
+        text = ""
+        if os.path.exists(path):
+            try:
+                if os.path.getsize(path) > LIMIT:
+                    raise ValueError("It is larger than 5 MB.")
+                with open(path, encoding="utf-8", newline="") as f:
+                    text = f.read()
+                if "\0" in text:
+                    raise ValueError("It is not a text file.")
+            except (OSError, UnicodeError, ValueError) as error:
+                ui.message(self.win, "Cannot open this file", str(error))
+                return
+        self.path = path
+        language = GtkSource.LanguageManager.get_default().guess_language(path, None)
+        self.buffer.set_language(language)
+        self.put(text)
+        self.retitle()
+
+    def discard_ok(self):
+        return not self.buffer.get_modified() or ui.confirm(self.win, "Throw away unsaved changes?", yes="Throw away")
+
+    def new(self):
+        if self.discard_ok():
+            self.path = None
+            self.put("")
+            self.retitle()
+
+    def open(self):
+        if self.discard_ok():
+            path = ui.choose_file(self.win, "Open", folder=os.path.expanduser("~"))
+            if path:
+                self.load(path)
+
+    def save(self):
+        if not self.path:
+            return self.save_as()
+        # Write beside the target and swap, so a failure cannot leave half a file.
+        target, temporary = os.path.realpath(self.path), None
+        try:
+            mode = stat.S_IMODE(os.stat(target).st_mode) if os.path.exists(target) else 0o600
+            handle, temporary = tempfile.mkstemp(dir=os.path.dirname(target), prefix=".save-")
+            with os.fdopen(handle, "w", encoding="utf-8", newline="") as f:
+                f.write(self.text())
+                f.flush()
+                os.fsync(f.fileno())
+            os.chmod(temporary, mode)
+            os.replace(temporary, target)
+        except OSError as error:
+            if temporary and os.path.exists(temporary):
+                os.unlink(temporary)
+            ui.message(self.win, "Not saved", str(error))
+            return
+        self.buffer.set_modified(False)
+        self.retitle()
+
+    def save_as(self):
+        path = ui.choose_file(self.win, "Save as", save=True, folder=os.path.expanduser("~"),
+                              name=os.path.basename(self.path) if self.path else "note.txt")
+        if path:
+            self.path = path
+            self.save()
+
+    def show_find(self):
+        self.finder.set_reveal_child(True)
+        self.find.grab_focus()
+
+    def find_next(self, from_here=False):
+        wanted = self.find.get_text()
+        if not wanted:
+            return
+        bounds = self.buffer.get_selection_bounds()
+        at = (bounds[0] if from_here else bounds[1]) if bounds else self.buffer.get_iter_at_mark(self.buffer.get_insert())
+        flags = Gtk.TextSearchFlags.CASE_INSENSITIVE
+        match = at.forward_search(wanted, flags, None) or self.buffer.get_start_iter().forward_search(wanted, flags, None)
+        if match:
+            self.buffer.select_range(*match)
+            self.view.scroll_to_iter(match[0], 0.2, False, 0, 0)
+
+
+Editor(sys.argv[1] if len(sys.argv) > 1 else None)
+Gtk.main()

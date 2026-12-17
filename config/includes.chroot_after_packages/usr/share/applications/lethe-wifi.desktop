@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=Wi-Fi
+Comment=
+Exec=lethe-wifi
+Icon=network-wireless
+Categories=Network;Settings;

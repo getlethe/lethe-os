@@ -1,0 +1,29 @@
+#!/usr/bin/python3 -I
+"""Root helper: set Tor bridges. Only in the "restricted network" boot entry, because
+a bridge learns the real address: in a normal session nothing may choose one."""
+import json, os, re, subprocess, sys
+
+CONF = "/etc/tor/bridges.d/user.conf"
+BUILTIN = "/usr/share/lethe/pt_config.json"  # taken from Tor Browser by build.sh
+LINE = re.compile(r"obfs4 \d{1,3}(?:\.\d{1,3}){3}:\d{1,5} [0-9A-F]{40} cert=[A-Za-z0-9+/]+ iat-mode=[012]")
+
+if "lethe.network-tools" not in open("/proc/cmdline").read().split():
+    sys.exit("Restart and choose 'Lethe (restricted network)' to use bridges.")
+# A program must not pick your bridge: a hostile one sees your real address.
+if os.environ.get("SUDO_UID", "0") != "0" and subprocess.run(["/usr/local/sbin/lethe-confirm"]).returncode:
+    sys.exit("Not confirmed on the keyboard or mouse.")
+if sys.argv[1:] == ["--builtin"]:
+    lines = json.load(open(BUILTIN))["bridges"]["obfs4"]
+elif sys.argv[1:] == ["--none"]:
+    lines = []
+else:
+    lines = [l.strip().removeprefix("Bridge ").strip() for l in sys.stdin.read(20000).splitlines() if l.strip()]
+    if not lines:
+        sys.exit("No bridge lines given.")
+bad = [l for l in lines if not LINE.fullmatch(l)]
+if bad:
+    sys.exit("Not a usable obfs4 bridge line: " + bad[0][:80])
+with open(CONF, "w") as f:
+    if lines:
+        f.write("UseBridges 1\n" + "".join(f"Bridge {l}\n" for l in lines))
+subprocess.run(["systemctl", "restart", "tor@default"], check=True)

@@ -1,0 +1,4 @@
+[Desktop Entry]
+Type=Application
+Name=Image age
+Exec=/usr/local/bin/lethe-gui age

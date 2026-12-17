@@ -1,0 +1,5 @@
+[Desktop Entry]
+Type=Application
+Name=Lethe screenshot key
+Exec=xfconf-query -c xfce4-keyboard-shortcuts -p /commands/custom/Print -n -t string -s "lethe-shot --now"
+NoDisplay=true

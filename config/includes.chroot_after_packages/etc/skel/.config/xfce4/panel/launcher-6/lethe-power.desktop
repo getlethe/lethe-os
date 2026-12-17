@@ -1,0 +1,5 @@
+[Desktop Entry]
+Type=Application
+Name=Restart or shut down
+Exec=/usr/local/bin/lethe-gui power
+Icon=/usr/share/lethe/power.svg

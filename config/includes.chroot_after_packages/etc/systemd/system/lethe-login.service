@@ -1,0 +1,15 @@
+[Unit]
+Description=Lethe account screen
+After=live-config.service systemd-user-sessions.service
+Before=display-manager.service
+
+[Service]
+Type=oneshot
+Environment=HOME=/root
+ExecStartPre=-/usr/bin/plymouth quit
+ExecStart=-/usr/local/sbin/lethe-login --start
+# If the screen ever hangs, the desktop still starts.
+TimeoutStartSec=15min
+
+[Install]
+WantedBy=graphical.target

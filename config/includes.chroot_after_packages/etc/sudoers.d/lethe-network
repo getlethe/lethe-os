@@ -1,0 +1,1 @@
+user ALL=(root) NOPASSWD: /usr/local/sbin/lethe-bridges "", /usr/local/sbin/lethe-bridges --builtin, /usr/local/sbin/lethe-bridges --none, /usr/local/sbin/lethe-portal [1-4][0-9]

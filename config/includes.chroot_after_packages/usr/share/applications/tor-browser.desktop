@@ -1,0 +1,6 @@
+[Desktop Entry]
+Type=Application
+Name=Tor Browser
+Exec=/usr/local/bin/tor-browser %u
+Icon=/opt/tor-browser/Browser/browser/chrome/icons/default/default128.png
+Categories=Network;WebBrowser;

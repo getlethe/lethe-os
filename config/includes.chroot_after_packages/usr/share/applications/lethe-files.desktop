@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Files
+Comment=
+Exec=lethe-files %U
+Icon=system-file-manager
+Categories=System;FileManager;
+MimeType=inode/directory;

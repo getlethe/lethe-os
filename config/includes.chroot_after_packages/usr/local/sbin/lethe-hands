@@ -1,0 +1,47 @@
+#!/usr/bin/python3 -I
+"""Exit 0 only once a person makes a gesture on a real input device.
+Programs can fake clicks and keys for the desktop, but not the kernel's view of the hardware."""
+import fcntl, glob, os, sys, time
+
+SHIFTS, RIGHT_BUTTON = {42, 54}, {0x111}
+GESTURES = ((SHIFTS, 1.5), (RIGHT_BUTTON, 5.0))
+# EVIOCGKEY: which keys and buttons the kernel sees held. (python-evdev's version
+# raises SystemError as soon as one is.)
+EVIOCGKEY = (2 << 30) | (96 << 16) | (ord("E") << 8) | 0x18
+
+
+def held():
+    down = set()
+    for path in glob.glob("/dev/input/event*"):
+        # Only real hardware. A program-made keyboard lives under /devices/virtual.
+        if "/devices/virtual/" in os.path.realpath("/sys/class/input/" + os.path.basename(path)):
+            continue
+        try:
+            fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
+            try:
+                bits = fcntl.ioctl(fd, EVIOCGKEY, bytes(96))
+            finally:
+                os.close(fd)
+        except OSError:  # unplugged meanwhile
+            continue
+        down.update(code for code in SHIFTS | RIGHT_BUTTON if bits[code // 8] >> (code % 8) & 1)
+    return down
+
+
+def main():
+    since, released = [None] * len(GESTURES), [False] * len(GESTURES)
+    end = time.monotonic() + 20
+    while time.monotonic() < end:
+        down = held()
+        for i, (keys, seconds) in enumerate(GESTURES):
+            if not keys <= down:
+                since[i], released[i] = None, True
+            elif released[i]:  # keys already held when asked do not count
+                since[i] = since[i] or time.monotonic()
+                if time.monotonic() - since[i] >= seconds:
+                    return 0
+        time.sleep(0.1)
+    return 1
+
+
+sys.exit(main())

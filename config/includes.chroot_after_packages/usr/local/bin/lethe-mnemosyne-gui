@@ -1,0 +1,370 @@
+#!/usr/bin/python3
+"""Mnemosyne: passwords and notes that survive a restart, encrypted on the Lethe stick."""
+import json, secrets, string, subprocess, threading
+
+import gi
+gi.require_version("Gtk", "3.0")
+gi.require_version("Gdk", "3.0")
+from gi.repository import Gdk, GLib, Gtk
+
+HELPER = ["sudo", "-n", "/usr/local/sbin/lethe-mnemosyne"]
+CSS = b"""
+.mnemo-title { font-size: 26px; font-weight: 300; }
+.mnemo-dim { opacity: 0.65; }
+"""
+
+
+def helper(command, request=None, base=HELPER):
+    done = subprocess.run(base + [command], input=json.dumps(request or {}), capture_output=True, text=True)
+    try:
+        return json.loads(done.stdout)
+    except ValueError:
+        return {"error": done.stderr.strip() or "The storage helper failed."}
+
+
+def label(text, css=None, **options):
+    widget = Gtk.Label(label=text, xalign=options.pop("xalign", 0), **options)
+    widget.set_line_wrap(True)
+    if css:
+        widget.get_style_context().add_class(css)
+    return widget
+
+
+class Mnemosyne(Gtk.Window):
+    def __init__(self, state):
+        super().__init__(title="Mnemosyne")
+        self.set_position(Gtk.WindowPosition.CENTER)
+        self.set_default_size(820, 540)
+        self.set_icon_name("dialog-password")
+        self.passphrase, self.entries, self.wifi, self.forgot = None, [], [], []
+        self.current, self.dirty, self.filling = None, False, False
+        self.connect("delete-event", self.closing)
+        self.connect("destroy", Gtk.main_quit)
+        if state.get("error"):
+            self.show_page(self.plain_page("Cannot save here", state["error"]))
+        elif state["state"] == "found":
+            self.show_page(self.unlock_page())
+        else:
+            self.show_page(self.create_page())
+
+    def show_page(self, page):
+        child = self.get_child()
+        if child:
+            child.destroy()
+        self.add(page)
+        self.show_all()
+
+    def plain_page(self, title, text):
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12, border_width=48,
+                      valign=Gtk.Align.CENTER, halign=Gtk.Align.CENTER)
+        box.add(label(title, "mnemo-title"))
+        box.add(label(text, "mnemo-dim", max_width_chars=52))
+        return box
+
+    # ---- locked ----
+    def passphrase_page(self, title, text, repeat, button_text, action):
+        box = self.plain_page(title, text)
+        name = Gtk.Entry(placeholder_text="Your name")
+        first = Gtk.Entry(visibility=False, placeholder_text="Passphrase", activates_default=not repeat)
+        again = Gtk.Entry(visibility=False, placeholder_text="Repeat it", activates_default=True)
+        if repeat:
+            box.add(name)
+        box.add(first)
+        if repeat:
+            box.add(again)
+        button = Gtk.Button(label=button_text, can_default=True)
+        status = label("", "mnemo-dim", max_width_chars=52)
+        box.add(button)
+        box.add(status)
+
+        def press(_):
+            if repeat and first.get_text() != again.get_text():
+                status.set_text("The two do not match.")
+                return
+            phrase, who = first.get_text(), name.get_text()
+            button.set_sensitive(False)
+            status.set_text("Working… this takes a few seconds on purpose.")
+
+            def work():
+                reply = action(phrase, who)
+                GLib.idle_add(done, phrase, reply)
+
+            def done(phrase, reply):
+                if "error" in reply:
+                    button.set_sensitive(True)
+                    status.set_text(reply["error"])
+                else:
+                    self.passphrase, self.entries, self.wifi = phrase, reply["entries"], reply["wifi"]
+                    self.show_page(self.open_page())
+                    self.set_title(f"Mnemosyne \u2014 {reply['name']}")
+
+            threading.Thread(target=work, daemon=True).start()
+
+        button.connect("clicked", press)
+        GLib.idle_add(button.grab_default)
+        GLib.idle_add((name if repeat else first).grab_focus)
+        return box
+
+    def unlock_page(self):
+        return self.passphrase_page("Unlock Mnemosyne", "Your passwords, notes and saved Wi-Fi are on this stick, encrypted.",
+                                    False, "Unlock", lambda p, _: helper("open", {"passphrase": p}))
+
+    def create_page(self):
+        return self.passphrase_page(
+            "Create your account",
+            "Lethe forgets everything at shutdown, except what you save here. It is encrypted "
+            "on this stick. Choose a passphrase of at least 10 characters; several random words work well. "
+            "If you forget it, nothing can recover the data. Flashing the stick again erases it.",
+            True, "Create account", lambda p, n: helper("create", {"passphrase": p, "name": n, "entries": []}))
+
+    # ---- open ----
+    def open_page(self):
+        root = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        panes = Gtk.Paned(wide_handle=True, vexpand=True)
+        root.add(panes)
+
+        left = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6, border_width=10)
+        self.search = Gtk.SearchEntry(placeholder_text="Search")
+        self.search.connect("search-changed", lambda _: self.list.invalidate_filter())
+        self.list = Gtk.ListBox()
+        self.list.set_filter_func(self.matches)
+        self.list.connect("row-selected", self.selected)
+        scroll = Gtk.ScrolledWindow(vexpand=True, width_request=220)
+        scroll.add(self.list)
+        new = Gtk.Button(label="New item")
+        new.connect("clicked", self.new_item)
+        for widget in (self.search, scroll, new):
+            left.add(widget)
+        panes.pack1(left, False, False)
+
+        self.form = Gtk.Grid(row_spacing=10, column_spacing=10, border_width=16)
+        self.title_box = Gtk.Entry(hexpand=True)
+        self.user_box = Gtk.Entry()
+        self.pass_box = Gtk.Entry(visibility=False)
+        self.notes_box = Gtk.TextView(wrap_mode=Gtk.WrapMode.WORD_CHAR)
+        notes = Gtk.ScrolledWindow(vexpand=True, hexpand=True, shadow_type=Gtk.ShadowType.IN)
+        notes.add(self.notes_box)
+        for row, (name, widget) in enumerate((("Name", self.title_box), ("User", self.user_box),
+                                              ("Password", self.pass_box), ("Notes", notes))):
+            self.form.attach(label(name, "mnemo-dim", xalign=1, valign=Gtk.Align.START), 0, row, 1, 1)
+            self.form.attach(widget, 1, row, 1, 1)
+        tools = Gtk.FlowBox(selection_mode=Gtk.SelectionMode.NONE, max_children_per_line=6)
+        for name, action in (("Show", self.reveal), ("Generate", self.generate), ("Copy user", self.copy_user),
+                             ("Copy password", self.copy_password), ("Password to Tor Browser", self.to_browser),
+                             ("Delete item", self.delete_item)):
+            button = Gtk.Button(label=name)
+            button.connect("clicked", action)
+            tools.add(button)
+        self.form.attach(tools, 1, 4, 1, 1)
+        panes.pack2(self.form, True, False)
+        for widget in (self.title_box, self.user_box, self.pass_box, self.notes_box.get_buffer()):
+            widget.connect("changed", self.edited)
+
+        bar = Gtk.Box(spacing=12, border_width=10)
+        self.keep_wifi = Gtk.CheckButton(label="Remember Wi-Fi networks", active=bool(self.wifi))
+        self.keep_wifi.connect("toggled", lambda _: self.mark(True))
+        self.note = label("", "mnemo-dim", hexpand=True)
+        lock = Gtk.Button(label="Lock")
+        lock.connect("clicked", self.lock)
+        self.save_button = Gtk.Button(label="Save", sensitive=False)
+        self.save_button.get_style_context().add_class("suggested-action")
+        self.save_button.connect("clicked", lambda _: self.save())
+        for widget in (self.keep_wifi, self.note):
+            bar.add(widget)
+        bar.pack_end(self.save_button, False, False, 0)
+        bar.pack_end(lock, False, False, 0)
+        delete = Gtk.Button(label="Delete account")
+        delete.get_style_context().add_class("destructive-action")
+        delete.connect("clicked", self.delete_account)
+        bar.pack_end(delete, False, False, 0)
+        root.add(bar)
+
+        accel = Gtk.AccelGroup()
+        self.add_accel_group(accel)
+        self.save_button.add_accelerator("clicked", accel, ord("s"), Gdk.ModifierType.CONTROL_MASK, 0)
+        for entry in self.entries:
+            self.add_row(entry)
+        self.form.set_sensitive(False)
+        if self.wifi:
+            self.note.set_text("Saved Wi-Fi: " + ", ".join(self.wifi))
+        return root
+
+    def delete_account(self, _):
+        ask = Gtk.MessageDialog(transient_for=self, modal=True, text="Delete your account?")
+        ask.format_secondary_text("Your name, passwords, notes and saved Wi-Fi are erased from the stick. "
+                                  "This cannot be undone. Type your passphrase to confirm.")
+        phrase = Gtk.Entry(visibility=False, placeholder_text="Passphrase")
+        ask.get_message_area().add(phrase)
+        ask.add_button("Cancel", Gtk.ResponseType.CANCEL)
+        ask.add_button("Delete account", Gtk.ResponseType.OK).get_style_context().add_class("destructive-action")
+        ask.show_all()
+        answer, typed = ask.run(), phrase.get_text()
+        ask.destroy()
+        if answer != Gtk.ResponseType.OK:
+            return
+        self.note.set_text("Deleting\u2026 leave the stick in.")
+
+        def done(reply):
+            if "error" in reply:
+                self.note.set_text(reply["error"])
+                return
+            self.passphrase, self.entries, self.wifi, self.dirty = None, [], [], False
+            self.set_title("Mnemosyne")
+            self.show_page(self.create_page())
+
+        def work():
+            reply = helper("delete", {"passphrase": typed})
+            GLib.idle_add(done, reply)
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def add_row(self, entry):
+        row = Gtk.ListBoxRow()
+        row.entry = entry
+        row.add(label(entry["title"] or "Untitled", margin=8))
+        self.list.add(row)
+        row.show_all()
+        return row
+
+    def matches(self, row):
+        wanted = self.search.get_text().lower()
+        return wanted in (row.entry["title"] + " " + row.entry["username"]).lower()
+
+    def selected(self, _, row):
+        self.current = row
+        self.form.set_sensitive(row is not None)
+        self.filling = True
+        entry = row.entry if row else {"title": "", "username": "", "password": "", "notes": ""}
+        self.title_box.set_text(entry["title"])
+        self.user_box.set_text(entry["username"])
+        self.pass_box.set_text(entry["password"])
+        self.pass_box.set_visibility(False)
+        self.notes_box.get_buffer().set_text(entry["notes"])
+        self.filling = False
+
+    def edited(self, _):
+        if self.filling or not self.current:
+            return
+        buffer = self.notes_box.get_buffer()
+        entry = self.current.entry
+        entry.update(title=self.title_box.get_text(), username=self.user_box.get_text(),
+                     password=self.pass_box.get_text(), notes=buffer.get_text(*buffer.get_bounds(), False))
+        self.current.get_child().set_text(entry["title"] or "Untitled")
+        self.mark(True)
+
+    def mark(self, dirty):
+        self.dirty = dirty
+        self.save_button.set_sensitive(dirty)
+        if dirty:
+            self.note.set_text("Not saved yet.")
+
+    def new_item(self, _):
+        entry = {"title": "", "username": "", "password": "", "notes": ""}
+        self.entries.append(entry)
+        self.search.set_text("")
+        self.list.select_row(self.add_row(entry))
+        self.title_box.grab_focus()
+        self.mark(True)
+
+    def delete_item(self, _):
+        ask = Gtk.MessageDialog(transient_for=self, buttons=Gtk.ButtonsType.OK_CANCEL,
+                                text="Delete this item?")
+        answer = ask.run()
+        ask.destroy()
+        if answer == Gtk.ResponseType.OK and self.current:
+            row = self.current
+            self.entries.remove(row.entry)
+            self.list.remove(row)
+            self.selected(self.list, None)
+            self.mark(True)
+
+    def reveal(self, _):
+        self.pass_box.set_visibility(not self.pass_box.get_visibility())
+
+    def generate(self, _):
+        alphabet = string.ascii_letters + string.digits + "-_.!@#%+="
+        self.pass_box.set_text("".join(secrets.choice(alphabet) for _ in range(20)))
+
+    def copy(self, text, what):
+        clipboard = Gtk.Clipboard.get(Gdk.SELECTION_CLIPBOARD)
+        clipboard.set_text(text, -1)
+        self.note.set_text(f"{what} copied. Cleared in 30 seconds.")
+
+        def clear():
+            if clipboard.wait_for_text() == text:
+                clipboard.set_text("", -1)
+            return False
+
+        GLib.timeout_add_seconds(30, clear)
+
+    def copy_user(self, _):
+        self.copy(self.user_box.get_text(), "User name")
+
+    def copy_password(self, _):
+        self.copy(self.pass_box.get_text(), "Password")
+
+    def to_browser(self, _):
+        # Straight onto the browser's own clipboard: never on the desktop's.
+        def clip(action, text=""):
+            return subprocess.run(["lethe-clip", action], input=text, text=True,
+                                  stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0
+
+        if clip("type-browser", self.pass_box.get_text()):
+            self.note.set_text("Password is on Tor Browser's clipboard. Cleared in 30 seconds.")
+            GLib.timeout_add_seconds(30, lambda: clip("clear-browser") and False)
+        else:
+            self.note.set_text("Open Tor Browser first.")
+
+    def save(self, then=None):
+        self.save_button.set_sensitive(False)
+        self.note.set_text("Saving… leave the stick in.")
+        keep = self.keep_wifi.get_active()
+        request = {"passphrase": self.passphrase, "entries": self.entries, "keep_wifi": keep,
+                   "forget_wifi": [] if keep else self.wifi}
+
+        def work():
+            reply = helper("save", request)
+            GLib.idle_add(done, reply)
+
+        def done(reply):
+            if "error" in reply:
+                self.mark(True)
+                self.note.set_text(reply["error"])
+                return
+            self.wifi = reply["wifi"]
+            self.mark(False)
+            self.note.set_text("Saved." + (" Wi-Fi: " + ", ".join(self.wifi) if self.wifi else ""))
+            if then:
+                then()
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def discard_ok(self):
+        if not self.dirty:
+            return True
+        ask = Gtk.MessageDialog(transient_for=self, buttons=Gtk.ButtonsType.OK_CANCEL,
+                                text="Throw away unsaved changes?")
+        answer = ask.run()
+        ask.destroy()
+        return answer == Gtk.ResponseType.OK
+
+    def lock(self, _):
+        if self.discard_ok():
+            self.passphrase, self.entries, self.wifi, self.dirty = None, [], [], False
+            self.show_page(self.unlock_page())
+
+    def closing(self, *_):
+        return not self.discard_ok()
+
+
+def main():
+    state = helper("status")
+    style = Gtk.CssProvider()
+    style.load_from_data(CSS)
+    Gtk.StyleContext.add_provider_for_screen(Gdk.Screen.get_default(), style, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
+    Mnemosyne(state)
+    Gtk.main()
+
+
+if __name__ == "__main__":
+    main()

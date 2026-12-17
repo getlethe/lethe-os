@@ -1,0 +1,5 @@
+# What Lethe's torrc needs on top of Debian's profile.
+/etc/tor/bridges.d/ r,
+/etc/tor/bridges.d/* r,
+/run/lethe-socks/ r,
+/run/lethe-socks/socks rw,

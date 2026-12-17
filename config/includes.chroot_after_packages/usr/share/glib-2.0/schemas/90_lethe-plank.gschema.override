@@ -1,0 +1,8 @@
+[net.launchpad.plank.dock.settings]
+hide-mode='intelligent'
+zoom-enabled=true
+zoom-percent=130
+icon-size=44
+theme='Lethe'
+auto-pinning=false
+dock-items=['tor-browser.dockitem', 'files.dockitem', 'mnemosyne.dockitem', 'terminal.dockitem']

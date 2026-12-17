@@ -1,0 +1,28 @@
+#!/bin/sh
+# Move copied text into or out of a sandbox, only when asked.
+#   to-browser | from-browser    Tor Browser
+#   to-app | from-app            the sandbox window that is nearest the front
+#   type-browser | clear-browser put text from stdin on Tor Browser's clipboard only
+set -eu
+run="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
+browser() { DISPLAY=:7 XAUTHORITY="$run/lethe-browser.xauth" "$@"; }
+front() {
+	for w in $(xprop -root _NET_CLIENT_LIST_STACKING | sed 's/.*# //; s/,//g'); do
+		xprop -id "$w" WM_NAME 2>/dev/null | sed -n 's/.*\[:\([0-9]*\)\]"$/\1/p'
+	done | tail -n 1
+}
+app() {
+	n=$(front)
+	[ -n "$n" ] || { echo "open a sandboxed program first" >&2; exit 1; }
+	DISPLAY=":$n" XAUTHORITY="$run/lethe-box-$n.xauth" "$@"
+}
+take() { xclip -o -selection clipboard; }
+case "${1-}" in
+to-browser) take | browser xclip -i -selection clipboard >/dev/null ;;
+from-browser) browser xclip -o -selection clipboard | xclip -i -selection clipboard >/dev/null ;;
+to-app) take | app xclip -i -selection clipboard >/dev/null ;;
+from-app) app xclip -o -selection clipboard | xclip -i -selection clipboard >/dev/null ;;
+type-browser) browser xclip -i -selection clipboard >/dev/null ;;
+clear-browser) : | browser xclip -i -selection clipboard >/dev/null ;;
+*) echo "usage: lethe-clip to-browser|from-browser|to-app|from-app" >&2; exit 1 ;;
+esac

@@ -1,0 +1,10 @@
+[Unit]
+Description=Correct a wrong clock using only Tor
+After=tor@default.service
+Wants=tor@default.service
+
+[Service]
+ExecStart=/usr/local/sbin/lethe-clock
+
+[Install]
+WantedBy=multi-user.target

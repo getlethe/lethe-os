@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=Sound
+Comment=
+Exec=lethe-sound
+Icon=multimedia-volume-control
+Categories=AudioVideo;Settings;

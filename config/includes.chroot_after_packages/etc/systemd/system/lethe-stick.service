@@ -1,0 +1,9 @@
+[Unit]
+Description=Wipe and power off when the boot stick is pulled
+After=systemd-tmpfiles-setup.service
+
+[Service]
+ExecStart=/dev/shm/lethe-eject/busybox sh /dev/shm/lethe-eject/watch
+
+[Install]
+WantedBy=multi-user.target

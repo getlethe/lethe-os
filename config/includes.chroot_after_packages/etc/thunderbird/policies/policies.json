@@ -1,0 +1,13 @@
+{
+ "policies": {
+  "DisableTelemetry": true,
+  "DisableAppUpdate": true,
+  "Proxy": {
+   "Mode": "manual",
+   "SOCKSProxy": "127.0.0.1:9050",
+   "SOCKSVersion": 5,
+   "UseProxyForDNS": true,
+   "Locked": true
+  }
+ }
+}

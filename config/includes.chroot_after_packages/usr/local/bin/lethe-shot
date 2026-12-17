@@ -1,0 +1,164 @@
+#!/usr/bin/python3
+"""Screenshot tool. Saved pictures carry no date, host name or other details."""
+import os
+import sys
+sys.path.insert(0, "/usr/local/lib/lethe")
+from lethe_ui import Gdk, GLib, Gtk, GdkPixbuf, Gio
+import lethe_ui as ui
+
+FOLDER = os.path.expanduser("~/Pictures")
+
+
+def grab():
+    root = Gdk.get_default_root_window()
+    return Gdk.pixbuf_get_from_window(root, 0, 0, root.get_width(), root.get_height())
+
+
+def next_name():
+    number = 1  # numbered, not dated: a file name should not say when
+    while os.path.exists(os.path.join(FOLDER, f"Screenshot {number}.png")):
+        number += 1
+    return f"Screenshot {number}.png"
+
+
+class Shot:
+    def __init__(self):
+        self.win = ui.window("Screenshot", 560, 0, "applets-screenshooter")
+        ui.header(self.win, "Screenshot")
+        self.win.set_position(Gtk.WindowPosition.CENTER_ALWAYS)  # it grows with the preview
+        self.box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14, border_width=20)
+        self.win.add(self.box)
+        row = Gtk.Box(spacing=10, homogeneous=True)
+        row.add(ui.button("Whole screen", lambda: self.take(False), suggested=True))
+        row.add(ui.button("Select an area", lambda: self.take(True)))
+        self.delay = Gtk.ComboBoxText()
+        for text in ("Now", "In 3 seconds", "In 10 seconds"):
+            self.delay.append_text(text)
+        self.delay.set_active(0)
+        row.add(self.delay)
+        self.box.add(row)
+        self.preview = Gtk.Image()
+        self.after = Gtk.Box(spacing=10, halign=Gtk.Align.END)
+        self.status = ui.label("", "lethe-dim", hexpand=True)
+        self.after.add(self.status)
+        self.after.add(ui.button("Copy", self.copy))
+        self.after.add(ui.button("Save", self.save, suggested=True))
+        self.box.add(self.preview)
+        self.box.add(self.after)
+        self.shot = None
+        self.win.connect("destroy", Gtk.main_quit)
+        ui.shortcuts(self.win, {"<Primary>s": self.save, "<Primary>c": self.copy, "Escape": self.win.destroy})
+        self.win.show_all()
+        self.preview.hide()
+        self.after.hide()
+
+    def take(self, area):
+        wait = (0, 3, 10)[self.delay.get_active()]
+        self.win.hide()
+        # Half a second more, so this window has left the screen.
+        GLib.timeout_add(wait * 1000 + 500, self.capture, area)
+
+    def capture(self, area):
+        picture = grab()
+        if area:
+            self.select(picture)
+        else:
+            self.done(picture)
+        return False
+
+    def select(self, picture):
+        over = Gtk.Window(type=Gtk.WindowType.POPUP)
+        over.set_default_size(picture.get_width(), picture.get_height())
+        over.move(0, 0)
+        canvas = Gtk.DrawingArea()
+        over.add(canvas)
+        points = []
+
+        def rectangle():
+            (x1, y1), (x2, y2) = points[0], points[-1]
+            return int(min(x1, x2)), int(min(y1, y2)), int(abs(x2 - x1)), int(abs(y2 - y1))
+
+        def draw(_, c):
+            Gdk.cairo_set_source_pixbuf(c, picture, 0, 0)
+            c.paint()
+            c.set_source_rgba(0, 0, 0, 0.45)
+            c.paint()
+            if len(points) > 1:
+                x, y, w, h = rectangle()
+                c.rectangle(x, y, w, h)
+                Gdk.cairo_set_source_pixbuf(c, picture, 0, 0)
+                c.fill_preserve()
+                c.set_source_rgb(0.25, 0.75, 0.72)
+                c.set_line_width(1)
+                c.stroke()
+
+        def finish(result):
+            Gdk.Display.get_default().get_default_seat().ungrab()
+            over.destroy()
+            self.done(result)
+
+        def press(_, event):
+            if event.button == 1:
+                points[:] = [(event.x, event.y)]
+            else:
+                finish(None)
+
+        def move(_, event):
+            if points:
+                points[1:] = [(event.x, event.y)]
+                canvas.queue_draw()
+
+        def release(_, event):
+            if points:
+                points[1:] = [(event.x, event.y)]
+                x, y, w, h = rectangle()
+                finish(picture.new_subpixbuf(x, y, w, h).copy() if w > 3 and h > 3 else None)
+
+        canvas.add_events(Gdk.EventMask.BUTTON_PRESS_MASK | Gdk.EventMask.BUTTON_RELEASE_MASK
+                          | Gdk.EventMask.POINTER_MOTION_MASK)
+        canvas.connect("draw", draw)
+        canvas.connect("button-press-event", press)
+        canvas.connect("motion-notify-event", move)
+        canvas.connect("button-release-event", release)
+        over.connect("key-press-event", lambda _, e: e.keyval == Gdk.KEY_Escape and finish(None))
+        over.show_all()
+        over.get_window().set_cursor(Gdk.Cursor.new_from_name(over.get_display(), "crosshair"))
+        Gdk.Display.get_default().get_default_seat().grab(over.get_window(), Gdk.SeatCapabilities.ALL,
+                                                          True, None, None, None)
+
+    def done(self, picture):
+        self.win.show()
+        self.win.present()
+        if not picture:
+            return
+        self.shot = picture
+        factor = min(520 / picture.get_width(), 320 / picture.get_height(), 1)
+        self.preview.set_from_pixbuf(picture.scale_simple(max(1, int(picture.get_width() * factor)),
+                                                          max(1, int(picture.get_height() * factor)),
+                                                          GdkPixbuf.InterpType.BILINEAR))
+        self.status.set_text("Not saved yet.")
+        self.preview.show()
+        self.after.show_all()
+
+    def copy(self):
+        if self.shot:
+            Gtk.Clipboard.get(Gdk.SELECTION_CLIPBOARD).set_image(self.shot)
+            self.status.set_text("Copied.")
+
+    def save(self):
+        if not self.shot:
+            return
+        os.makedirs(FOLDER, exist_ok=True)
+        path = ui.choose_file(self.win, "Save the screenshot", save=True, folder=FOLDER, name=next_name())
+        if path:
+            try:
+                self.shot.savev(path, "png", [], [])
+                self.status.set_text("Saved " + os.path.basename(path))
+            except GLib.Error as error:
+                ui.message(self.win, "Not saved", error.message)
+
+
+shot = Shot()
+if "--now" in sys.argv:  # the Print Screen key
+    shot.take(False)
+Gtk.main()

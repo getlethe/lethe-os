@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=Metadata Cleaner
+Comment=Remove hidden details from files
+Exec=lethe-clean %F
+Icon=edit-clear-all
+Categories=Utility;Security;

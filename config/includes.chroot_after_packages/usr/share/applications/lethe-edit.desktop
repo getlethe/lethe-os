@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Text Editor
+Comment=
+Exec=lethe-edit %f
+Icon=accessories-text-editor
+Categories=Utility;TextEditor;
+MimeType=text/plain;text/markdown;text/x-python;application/x-shellscript;text/x-csrc;text/x-log;

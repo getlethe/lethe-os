@@ -1,0 +1,8 @@
+#!/bin/sh
+# LibreOffice exits with 81 to ask for a restart (every first run). Its own launcher handles
+# that but cannot start inside the sandbox.
+while :; do
+	status=0
+	/usr/lib/libreoffice/program/soffice.bin "$@" || status=$?
+	[ $status = 81 ] || exit $status
+done

@@ -1,0 +1,11 @@
+#!/bin/sh
+# The boot splash draws on the firmware's framebuffer. The big graphics drivers and their
+# firmware load from the system later, so they need not be read before anything starts.
+[ "${1-}" = prereqs ] && { echo plymouth; exit 0; }
+for d in "$DESTDIR"/usr/lib/modules/*/kernel/drivers; do
+	rm -rf "$d/gpu/drm/nouveau" "$d/gpu/drm/amd" "$d/gpu/drm/radeon" "$d/gpu/drm/xe" \
+		"$d/net/ethernet/netronome" "$d/net/ethernet/cavium/liquidio"
+done
+for f in nvidia amdgpu radeon xe netronome liquidio; do
+	rm -rf "$DESTDIR/usr/lib/firmware/$f"
+done

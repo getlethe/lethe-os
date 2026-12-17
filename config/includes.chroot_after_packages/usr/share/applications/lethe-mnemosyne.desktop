@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=Mnemosyne
+Comment=Passwords, notes and Wi-Fi that survive a restart
+Exec=lethe-mnemosyne-gui
+Icon=dialog-password
+Categories=Utility;Security;

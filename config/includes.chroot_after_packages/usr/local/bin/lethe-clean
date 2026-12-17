@@ -1,0 +1,143 @@
+#!/usr/bin/python3
+"""Show and remove the hidden details in files (camera, place, author), using mat2."""
+import os, shutil, subprocess, tempfile
+import sys
+sys.path.insert(0, "/usr/local/lib/lethe")
+from lethe_ui import Gdk, GLib, Gtk, GdkPixbuf, Gio
+import lethe_ui as ui
+
+def cleaned_name(path):
+    stem, ext = os.path.splitext(path)
+    return f"{stem}.cleaned{ext}"
+
+
+def mat2(path, show=False, replace=False):
+    """Run mat2 on a copy, in a sandbox that sees nothing else. Returns (ok, text)."""
+    with tempfile.TemporaryDirectory() as work:
+        name = "file" + os.path.splitext(path)[1]
+        command = ["bwrap", "--die-with-parent", "--new-session", "--unshare-all", "--ro-bind", "/usr", "/usr",
+                   "--symlink", "usr/bin", "/bin", "--symlink", "usr/lib", "/lib", "--symlink", "usr/lib64", "/lib64",
+                   "--ro-bind", "/etc", "/etc", "--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp",
+                   "--bind", work, "/work", "--chdir", "/work",
+                   # This is the sandbox; mat2 cannot start its own inside it.
+                   "mat2", "--no-sandbox", *(["--show"] if show else []), name]
+        try:
+            shutil.copyfile(path, os.path.join(work, name))
+            done = subprocess.run(command, capture_output=True, text=True, errors="replace", timeout=600)
+            text = (done.stdout + done.stderr).strip()
+            if done.returncode or show:
+                return done.returncode == 0, text
+            result = os.path.join(work, cleaned_name(name))
+            if os.path.islink(result) or not os.path.isfile(result):
+                return False, text or "mat2 made no file."
+            shutil.copyfile(result, path if replace else cleaned_name(path))
+        except (OSError, subprocess.TimeoutExpired) as error:
+            return False, str(error)
+        return True, text
+
+
+class Cleaner:
+    def __init__(self, paths):
+        self.win = ui.window("Metadata Cleaner", 760, 520, "edit-clear-all")
+        bar = ui.header(self.win, "Metadata Cleaner", "What files say about you, removed")
+        bar.pack_start(ui.button("Add files", self.add_dialog))
+        self.clean_button = ui.button("Clean all", self.clean, suggested=True)
+        bar.pack_end(self.clean_button)
+        self.store = Gtk.ListStore(str, str, str, str)  # name, state, details, path
+        tree = Gtk.TreeView(model=self.store)
+        for i, title in enumerate(("File", "State")):
+            column = Gtk.TreeViewColumn(title, Gtk.CellRendererText(ellipsize=3), text=i)
+            column.set_expand(i == 0)
+            column.set_min_width(180)
+            tree.append_column(column)
+        tree.get_selection().connect("changed", self.selected)
+        top = Gtk.ScrolledWindow(vexpand=True)
+        top.add(tree)
+        self.details = Gtk.TextView(editable=False, monospace=True, left_margin=10, top_margin=8,
+                                    wrap_mode=Gtk.WrapMode.WORD_CHAR)
+        bottom = Gtk.ScrolledWindow()
+        bottom.add(self.details)
+        panes = Gtk.Paned(orientation=Gtk.Orientation.VERTICAL, position=230)
+        panes.pack1(top, True, False)
+        panes.pack2(bottom, True, False)
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        box.add(panes)
+        foot = Gtk.Box(spacing=12, border_width=10)
+        self.in_place = Gtk.CheckButton(label="Replace the originals (no undo)")
+        foot.add(self.in_place)
+        foot.pack_end(ui.label("Drop files here. Cleaning cannot remove what is visible in them.", "lethe-dim"),
+                      False, False, 0)
+        box.add(foot)
+        self.win.add(box)
+        self.win.drag_dest_set(Gtk.DestDefaults.ALL, [], Gdk.DragAction.COPY)
+        self.win.drag_dest_add_uri_targets()
+        self.win.connect("drag-data-received", self.dropped)
+        self.win.connect("destroy", Gtk.main_quit)
+        self.clean_button.set_sensitive(False)
+        self.win.show_all()
+        for path in paths:
+            self.add(path)
+
+    def add(self, path):
+        path = os.path.abspath(path)
+        if not os.path.isfile(path) or any(row[3] == path for row in self.store):
+            return
+        row = self.store.append([os.path.basename(path), "Reading…", "", path])
+
+        def done(result):
+            ok, text = result
+            self.store[row][1] = "Has metadata" if ok and "No metadata found" not in text else (
+                "No metadata found" if ok else "Not supported")
+            self.store[row][2] = text
+            self.clean_button.set_sensitive(any(r[1] == "Has metadata" for r in self.store))
+            self.show_details(row)
+
+        ui.in_background(lambda: mat2(path, show=True), done)
+
+    def show_details(self, row):
+        self.details.get_buffer().set_text(self.store[row][2])
+
+    def selected(self, selection):
+        _, row = selection.get_selected()
+        if row:
+            self.show_details(row)
+
+    def add_dialog(self):
+        for path in ui.choose_file(self.win, "Add files", folder=os.path.expanduser("~"), many=True) or []:
+            self.add(path)
+
+    def dropped(self, _w, _c, _x, _y, data, _i, _t):
+        for uri in data.get_uris():
+            path = Gio.File.new_for_uri(uri).get_path()
+            if path:
+                self.add(path)
+
+    def clean(self):
+        replace = self.in_place.get_active()
+        if replace and not ui.confirm(self.win, "Replace the originals?",
+                                      "The files with their metadata will be gone.", "Replace"):
+            return
+        todo = [(row.iter, row[3]) for row in self.store if row[1] == "Has metadata"]
+        self.clean_button.set_sensitive(False)
+        for row, _ in todo:
+            self.store[row][1] = "Cleaning…"
+
+        def work():
+            results = []
+            for row, path in todo:
+                ok, text = mat2(path, replace=replace)
+                results.append((row, path, ok, text))
+            return results
+
+        def done(results):
+            for row, path, ok, text in results:
+                where = path if replace else cleaned_name(path)
+                self.store[row][1] = ("Cleaned" if replace else "Cleaned copy made") if ok else "Failed"
+                self.store[row][2] = f"Cleaned file:\n{where}" if ok else text
+                self.show_details(row)
+
+        ui.in_background(work, done)
+
+
+Cleaner(sys.argv[1:])
+Gtk.main()

@@ -1,0 +1,102 @@
+#!/bin/sh
+# Run a program that handles strangers' data on a screen of its own, seeing few files.
+# usage: lethe-box pdf|media|image|office|archive|mail|share|portal [--writer|--calc] [FILE]
+set -eu
+kind="${1:-}"
+[ $# -eq 0 ] || shift
+opt=
+case "${1-}" in --writer | --calc) opt=$1; shift ;; esac
+file=
+if [ -n "${1-}" ]; then
+	file=$(realpath -e -- "${1#file://}")
+fi
+run="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
+export XDG_RUNTIME_DIR="$run"
+
+# net: keeps the network (which only reaches Tor). rw: folders it may change.
+net='' audio='' single='' rw='' give=''
+case "$kind" in
+pdf) title="Document" cmd="atril" ;;
+media) title="Media" cmd="mpv --vo=x11 --hwdec=no --keep-open=yes --player-operation-mode=pseudo-gui" audio=1 ;;
+image) title="Pictures" cmd="lethe-view" ;;
+office) title="Office" cmd="/usr/local/lib/lethe/office --norestore" rw="Documents" ;;
+archive) title="Archive" cmd="lethe-archive" rw="Downloads" ;;
+mail) title="Thunderbird" cmd="thunderbird" net=1 single=1 rw=".thunderbird Downloads" ;;
+share) title="OnionShare" cmd="onionshare" net=1 single=1 rw="Downloads .config/onionshare" give="Documents" ;;
+portal) title="Wi-Fi sign-in, NOT through Tor" cmd='' single=1 ;;
+*) echo "usage: lethe-box pdf|media|image|office|archive|mail|share|portal [FILE]" >&2; exit 1 ;;
+esac
+
+if [ -n "$single" ]; then
+	exec 8>"$run/lethe-box-$kind.lock"
+	flock -n 8 || { echo "already open" >&2; exit 1; }
+	# Ours is the only copy (just checked). A lock left by a killed one names a process
+	# number that exists in every new sandbox, and OnionShare would refuse to start.
+	[ "$kind" != share ] || rm -f "$HOME/.config/onionshare/lock"
+fi
+n=10
+while :; do
+	n=$((n + 1))
+	[ "$n" -le 49 ] || { echo "too many sandboxes open" >&2; exit 1; }
+	exec 9>"$run/lethe-box-$n.lock"
+	if flock -n 9; then break; fi
+done
+
+auth="$run/lethe-box-$n.xauth"
+cookie=$(mcookie)
+: > "$auth"
+xauth -q -f "$auth" add ":$n" . "$cookie"
+size=$(xrandr 2>/dev/null | awk '/\*/{split($1,a,"x"); print a[1]-120 "x" a[2]-180; exit}')
+Xephyr ":$n" -auth "$auth" -screen "${size:-1100x680}" -resizeable -title "$title [:$n]" \
+	-nolisten tcp -nolisten local -no-host-grab -extension MIT-SHM 8>&- 9>&- >/dev/null 2>&1 &
+server=$!
+trap 'kill $server 2>/dev/null || true; rm -f "$auth"' EXIT INT TERM
+for _ in $(seq 100); do
+	[ -S "/tmp/.X11-unix/X$n" ] && break
+	sleep 0.1
+done
+[ -S "/tmp/.X11-unix/X$n" ] && kill -0 $server
+DISPLAY=":$n" XAUTHORITY="$auth" matchbox-window-manager -use_titlebar no 8>&- 9>&- >/dev/null 2>&1 &
+keys() { setxkbmap -query | awk -v k="$1:" '$1==k{print $2}'; }
+DISPLAY=":$n" XAUTHORITY="$auth" setxkbmap -layout "$(keys layout)" -variant "$(keys variant)" \
+	-option '' -option "$(keys options)" 2>/dev/null || true
+
+if [ "$kind" = portal ]; then
+	# Root starts this browser, as another user, after a confirmation by hand.
+	printf '%s\n' "$cookie" | sudo -n /usr/local/sbin/lethe-portal "$n" 8>&- 9>&-
+	exit
+fi
+
+set -- --die-with-parent --new-session --unshare-pid --unshare-ipc --unshare-uts --unshare-cgroup-try \
+	--ro-bind /usr /usr --symlink usr/bin /bin --symlink usr/sbin /sbin \
+	--symlink usr/lib /lib --symlink usr/lib64 /lib64 \
+	--ro-bind /etc /etc --ro-bind /dev/null /etc/lethe-build \
+	--ro-bind-try /var/cache/fontconfig /var/cache/fontconfig \
+	--ro-bind-try /var/lib/libreoffice /var/lib/libreoffice \
+	--proc /proc --dev /dev --tmpfs /dev/shm --tmpfs /tmp --tmpfs "$HOME" \
+	--ro-bind "/tmp/.X11-unix/X$n" "/tmp/.X11-unix/X$n" --ro-bind "$auth" "$auth" \
+	--unsetenv DBUS_SESSION_BUS_ADDRESS --unsetenv XDG_RUNTIME_DIR --unsetenv SESSION_MANAGER \
+	--setenv DISPLAY ":$n" --setenv XAUTHORITY "$auth" --setenv LETHE_BOX 1 --chdir "$HOME"
+if [ -z "$net" ]; then
+	# Nothing can leave a sandbox without network, so viewers may browse your folders.
+	set -- "$@" --unshare-net
+	for d in Documents Downloads Pictures Music Videos tor-browser/Browser/Downloads; do
+		set -- "$@" --ro-bind-try "$HOME/$d" "$HOME/$d"
+	done
+	set -- "$@" --ro-bind-try /media /media --ro-bind-try /run/lethe-vault /run/lethe-vault
+fi
+for d in $give; do set -- "$@" --ro-bind-try "$HOME/$d" "$HOME/$d"; done
+writable=
+for d in $rw; do
+	mkdir -p "$HOME/$d"
+	set -- "$@" --bind "$HOME/$d" "$HOME/$d"
+	case "$file" in "$HOME/$d"/*) writable=1 ;; esac
+done
+# The file asked for, read-only unless it already sits in a folder it may change.
+[ -z "$file" ] || [ -n "$writable" ] || set -- "$@" --ro-bind "$file" "$file"
+if [ -n "$audio" ]; then
+	set -- "$@" --ro-bind-try "$run/pulse/native" "$run/pulse/native" --setenv PULSE_SERVER "unix:$run/pulse/native"
+fi
+# A session bus of its own: atril does not start without one.
+# shellcheck disable=SC2086
+bwrap "$@" -- dbus-run-session -- $cmd $opt ${file:+"$file"} 8>&- 9>&-

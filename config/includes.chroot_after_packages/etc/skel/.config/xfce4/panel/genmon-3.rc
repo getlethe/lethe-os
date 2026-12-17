@@ -1,0 +1,6 @@
+Command=/usr/local/bin/lethe-tor-status
+UseLabel=0
+Text=Tor
+UpdatePeriod=5000
+EnableSingleRow=0
+Font=Sans 10

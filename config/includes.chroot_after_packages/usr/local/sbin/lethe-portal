@@ -1,0 +1,45 @@
+#!/bin/sh
+# Root helper for "lethe-box portal": a sign-in page browser that does NOT use Tor.
+# Only in the "restricted network" boot entry. usage: lethe-portal DISPLAY  (X cookie on stdin)
+set -eu
+PATH=/usr/sbin:/usr/bin:/sbin:/bin
+n=${1:?}
+case "$n" in [1-4][0-9]) ;; *) exit 1 ;; esac
+grep -qw lethe.network-tools /proc/cmdline || {
+	echo "Restart and choose 'Lethe (restricted network)' first." >&2
+	exit 1
+}
+/usr/local/sbin/lethe-confirm || exit 1
+IFS= read -r cookie
+case "$cookie" in *[!0-9a-f]* | "") exit 1 ;; esac
+dns=$(nmcli -t -g IP4.DNS device show | tr '|' '\n' | tr -d ' ' | grep -m1 -E '^[0-9.]+$') || {
+	echo "Join the network first." >&2
+	exit 1
+}
+work=$(mktemp -d /run/lethe-portal.XXXXXX)
+trap 'rm -rf "$work"' EXIT
+echo "nameserver $dns" > "$work/resolv.conf"
+mkdir "$work/home"
+cat > "$work/home/user.js" <<'PREFS'
+user_pref("network.trr.mode", 5);
+user_pref("media.peerconnection.enabled", false);
+user_pref("browser.shell.checkDefaultBrowser", false);
+user_pref("datareporting.policy.dataSubmissionEnabled", false);
+PREFS
+xauth -q -f "$work/auth" add ":$n" . "$cookie"
+chmod 755 "$work"
+chmod 644 "$work/resolv.conf"
+chown -R clearnet: "$work/home" "$work/auth"
+# The unit removes the firewall exception even if the browser or this script is killed.
+systemd-run --unit=lethe-portal --wait --collect --quiet -p User=clearnet -p KillMode=control-group \
+	-p "ExecStartPre=+/usr/sbin/nft add element inet lethe clearnet_uids { clearnet }" \
+	-p "ExecStopPost=+/usr/sbin/nft delete element inet lethe clearnet_uids { clearnet }" \
+	-- /usr/bin/bwrap --die-with-parent --new-session --unshare-pid --unshare-ipc --unshare-uts \
+	--ro-bind /usr /usr --symlink usr/bin /bin --symlink usr/sbin /sbin \
+	--symlink usr/lib /lib --symlink usr/lib64 /lib64 \
+	--ro-bind /etc /etc --ro-bind /dev/null /etc/lethe-build --ro-bind "$work/resolv.conf" "$(realpath -m /etc/resolv.conf)" \
+	--proc /proc --dev /dev --tmpfs /dev/shm --tmpfs /tmp \
+	--ro-bind "/tmp/.X11-unix/X$n" "/tmp/.X11-unix/X$n" --ro-bind "$work/auth" /tmp/auth \
+	--bind "$work/home" /tmp/home --chdir /tmp/home \
+	--setenv HOME /tmp/home --setenv DISPLAY ":$n" --setenv XAUTHORITY /tmp/auth \
+	firefox-esr --no-remote --profile /tmp/home http://detectportal.firefox.com/canonical.html

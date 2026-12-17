@@ -1,0 +1,17 @@
+[Unit]
+Description=Delete session files at shutdown so their memory is zeroed
+# Started before any login, so it is stopped after every session has ended.
+After=local-fs.target
+Before=systemd-user-sessions.service display-manager.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/bin/true
+# /home and friends live in the overlay, which is already detached by the time
+# /usr/lib/systemd/system-shutdown runs. Delete them here, while / is still up.
+ExecStop=-/usr/bin/find /home /root /var/tmp /var/log /var/lib/tor /var/lib/NetworkManager /etc/NetworkManager/system-connections /etc/tor/bridges.d /var/lib/usbguard /var/cache -mindepth 1 -delete
+ExecStop=-/usr/bin/find /etc/shadow /etc/shadow- -delete
+
+[Install]
+WantedBy=multi-user.target

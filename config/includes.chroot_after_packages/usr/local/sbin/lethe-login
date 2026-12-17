@@ -1,0 +1,106 @@
+#!/usr/bin/python3 -I
+"""The account screen at start-up. It runs as root on an X server of its own before the
+desktop exists, so no program can be watching the keyboard. "--start" decides whether
+there is anything to show."""
+import json, os, subprocess, sys, threading
+
+HELPER = "/usr/local/sbin/lethe-mnemosyne"
+
+
+def helper(command, request=None):
+    done = subprocess.run([HELPER, command], input=json.dumps(request or {}), capture_output=True, text=True)
+    try:
+        return json.loads(done.stdout)
+    except ValueError:
+        return {"error": done.stderr.strip() or "The storage helper failed."}
+
+
+def set_lock_password(passphrase):
+    """The screen lock takes the same passphrase, so no program can set one first."""
+    done = subprocess.run(["chpasswd"], input=f"user:{passphrase}\n", text=True, capture_output=True)
+    if done.returncode == 0:
+        os.makedirs("/run/lethe", exist_ok=True)
+        open("/run/lethe/lock-set", "w").close()
+
+
+def screen(found):
+    import gi
+    gi.require_version("Gtk", "3.0")
+    gi.require_version("Gdk", "3.0")
+    from gi.repository import Gdk, GLib, Gtk
+
+    Gtk.Settings.get_default().set_property("gtk-application-prefer-dark-theme", True)
+    window = Gtk.Window(title="Lethe")
+    size = Gdk.Screen.get_default()
+    window.set_default_size(size.get_width(), size.get_height())
+    window.move(0, 0)
+    window.connect("destroy", Gtk.main_quit)
+    box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12, halign=Gtk.Align.CENTER,
+                  valign=Gtk.Align.CENTER, width_request=380)
+    window.add(box)
+
+    title = Gtk.Label(xalign=0)
+    title.set_markup("<span size='xx-large' weight='light'>%s</span>" % ("Log in to Lethe" if found else "Create your account"))
+    note = Gtk.Label(xalign=0, max_width_chars=46)
+    note.set_line_wrap(True)
+    note.set_text("" if found else
+                  "Your account is kept, encrypted, on this stick until you delete it in Mnemosyne. "
+                  "Use a passphrase of at least 10 characters; several random words work well. "
+                  "If you forget it, nothing can recover it.")
+    name = Gtk.Entry(placeholder_text="Name")
+    first = Gtk.Entry(visibility=False, placeholder_text="Passphrase", activates_default=found)
+    again = Gtk.Entry(visibility=False, placeholder_text="Repeat the passphrase", activates_default=True)
+    go = Gtk.Button(label="Log in" if found else "Create account", can_default=True)
+    skip = Gtk.Button(label="Continue without logging in" if found else "Not now", relief=Gtk.ReliefStyle.NONE)
+    status = Gtk.Label(xalign=0, max_width_chars=46)
+    status.set_line_wrap(True)
+    for widget in [title, note, name, first] + ([] if found else [again]) + [go, status, skip]:
+        box.add(widget)
+
+    def press(_):
+        if not found and first.get_text() != again.get_text():
+            status.set_text("The two passphrases do not match.")
+            return
+        who, phrase = name.get_text(), first.get_text()
+        for widget in (go, skip):
+            widget.set_sensitive(False)
+        status.set_text("Working… this takes a few seconds on purpose.")
+
+        def work():
+            request = {"name": who, "passphrase": phrase, "entries": []}
+            reply = helper("login" if found else "create", request)
+            GLib.idle_add(done, phrase, reply)
+
+        def done(phrase, reply):
+            if "error" not in reply:
+                set_lock_password(phrase)
+                Gtk.main_quit()
+                return
+            for widget in (go, skip):
+                widget.set_sensitive(True)
+            status.set_text(reply["error"])
+            first.set_text("")
+            first.grab_focus()
+
+        threading.Thread(target=work, daemon=True).start()
+
+    go.connect("clicked", press)
+    skip.connect("clicked", Gtk.main_quit)
+    window.show_all()
+    go.grab_default()
+    name.grab_focus()
+    Gtk.main()
+
+
+def main():
+    state = helper("status").get("state")
+    if state not in ("found", "none"):
+        return  # nowhere to keep an account (no stick, no room, or write-protected)
+    if "--start" in sys.argv:
+        os.execv("/usr/bin/xinit", ["xinit", "/usr/local/sbin/lethe-login", "--", "/usr/bin/X", ":0", "vt7",
+                                    "-nolisten", "tcp", "-nolisten", "local"])
+    screen(state == "found")
+
+
+if __name__ == "__main__":
+    main()

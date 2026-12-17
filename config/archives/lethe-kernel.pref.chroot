@@ -1,0 +1,8 @@
+Package: linux-image-* linux-base linux-binary-* linux-modules-*
+Pin: release n=trixie-backports
+Pin-Priority: 990
+
+# Matching firmware: recent Wi-Fi chips need files stable does not have yet.
+Package: firmware-*
+Pin: release n=trixie-backports
+Pin-Priority: 990

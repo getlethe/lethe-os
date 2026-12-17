@@ -1,0 +1,225 @@
+#!/usr/bin/python3
+"""Lethe Settings: Tor, privacy, bridges, sign-in page."""
+import json, os, subprocess, threading, time, urllib.request
+import sys
+sys.path.insert(0, "/usr/local/lib/lethe")
+from lethe_ui import Gdk, GLib, Gtk, GdkPixbuf, Gio
+import lethe_ui as ui
+
+PAGES = ("tor", "privacy", "bridges", "portal", "about")
+
+
+def page(title, intro):
+    box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14, border_width=26)
+    box.add(ui.label(title, "lethe-title"))
+    box.add(ui.label(intro, "lethe-dim", max_width_chars=58))
+    return box
+
+
+class Settings:
+    def __init__(self, first):
+        self.win = ui.window("Lethe Settings", 760, 520, "preferences-system")
+        ui.header(self.win, "Lethe Settings")
+        self.stack = Gtk.Stack(transition_type=Gtk.StackTransitionType.CROSSFADE, hexpand=True)
+        for name, title, build in (("tor", "Tor address", self.tor), ("privacy", "Privacy", self.privacy),
+                                   ("bridges", "Bridges", self.bridges), ("portal", "Sign-in page", self.portal),
+                                   ("about", "About", self.about)):
+            scroll = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER)
+            scroll.add(build())
+            self.stack.add_titled(scroll, name, title)
+        row = Gtk.Box()
+        row.add(Gtk.StackSidebar(stack=self.stack, width_request=170))
+        row.add(self.stack)
+        self.win.add(row)
+        self.win.connect("destroy", Gtk.main_quit)
+        ui.shortcuts(self.win, {"Escape": self.win.destroy})
+        self.win.show_all()
+        self.stack.set_visible_child_name(first)
+        self.look_up()
+
+    # ---- Tor ----
+    def tor(self):
+        box = page("Your Tor address", "Websites see a Tor exit address instead of yours. Different sites may see "
+                                       "different ones.")
+        self.address = ui.label("", "lethe-title", selectable=True)
+        self.note = ui.label("", "lethe-dim", max_width_chars=58)
+        self.check = ui.button("Check again", self.look_up)
+        self.check.set_halign(Gtk.Align.START)
+        for widget in (self.address, self.note, self.check):
+            box.add(widget)
+        return box
+
+    def look_up(self):
+        self.check.set_sensitive(False)
+        self.address.set_text("Checking…")
+        self.note.set_text("Asking check.torproject.org through Tor.")
+
+        def work():
+            for attempt in range(6):
+                try:
+                    with urllib.request.urlopen("https://check.torproject.org/api/ip", timeout=30) as r:
+                        return json.load(r)
+                except Exception:
+                    time.sleep(5)
+            return None
+
+        def done(reply):
+            self.check.set_sensitive(True)
+            if not reply:
+                self.address.set_text("No answer")
+                self.note.set_text("Tor may still be connecting. In a restricted network, try Bridges or the sign-in page.")
+                return
+            self.address.set_text(str(reply.get("IP")))
+            self.note.set_text("This is a Tor exit." if reply.get("IsTor") else
+                               "Warning: check.torproject.org does not list this as a Tor exit.")
+
+        ui.in_background(work, done)
+
+    # ---- privacy ----
+    def privacy(self):
+        box = page("Privacy", "Switching a protection off asks you to confirm by hand.")
+        grid = Gtk.Grid(row_spacing=14, column_spacing=24)
+        box.add(grid)
+        switches = (
+            ("usb", "Allow new USB devices", "Drives always work. This lets in keyboards and others plugged in now.",
+             os.path.exists("/run/lethe/usb-open")),
+            ("camera", "Camera", "Off until you need it.", os.path.exists("/sys/module/uvcvideo")),
+            ("mic", "Microphone", "Off until you need it.", os.path.exists("/run/lethe/mic-on")),
+            ("typing", "Scramble typing rhythm", "Adds a tiny random delay to every key.",
+             subprocess.run(["systemctl", "is-active", "--quiet", "lethe-jitter"]).returncode == 0),
+        )
+        for row, (what, name, note, state) in enumerate(switches):
+            text = Gtk.Label(xalign=0, hexpand=True)
+            text.set_markup(f"<b>{name}</b>\n<small>{note}</small>")
+            text.set_line_wrap(True)
+            text.set_max_width_chars(46)
+            switch = Gtk.Switch(active=state, valign=Gtk.Align.CENTER, halign=Gtk.Align.END)
+            switch.connect("notify::active", self.flip, what, name)
+            grid.attach(text, 0, row, 1, 1)
+            grid.attach(switch, 1, row, 1, 1)
+        buttons = Gtk.FlowBox(selection_mode=Gtk.SelectionMode.NONE, max_children_per_line=2)
+        for name, command in (("Lock screen (Super+L)", ["lethe-lock"]),
+                              ("Send copied text to Tor Browser", ["lethe-clip", "to-browser"]),
+                              ("Get copied text from Tor Browser", ["lethe-clip", "from-browser"]),
+                              ("Send copied text to a sandboxed program", ["lethe-clip", "to-app"]),
+                              ("Get copied text from a sandboxed program", ["lethe-clip", "from-app"]),
+                              ("Save bookmarks to the vault",
+                               ["sudo", "-n", "/usr/local/sbin/lethe-vault", "save"])):
+            buttons.add(ui.button(name, lambda command=command, name=name: self.press(command, name)))
+        box.add(buttons)
+        return box
+
+    def flip(self, widget, _, what, name):
+        if getattr(widget, "reverting", False):
+            return
+        ok, why = self.switch_to(what, widget.get_active())
+        if not ok:
+            widget.reverting = True
+            widget.set_active(not widget.get_active())
+            widget.reverting = False
+            ui.message(self.win, f"{name}: not changed", why or "See the journal for why.")
+
+    def by_hand(self, command, text=None):
+        """Run a command that waits for a gesture on the real keyboard or mouse."""
+        ask = Gtk.MessageDialog(transient_for=self.win, modal=True, text="Confirm on this computer")
+        ask.format_secondary_text("Hold both Shift keys, or hold the right mouse button for 5 seconds.")
+        result = []
+        job = threading.Thread(target=lambda: result.append(
+            subprocess.run(command, input=text, capture_output=True, text=True)), daemon=True)
+        job.start()
+
+        def poll():
+            if job.is_alive():
+                return True
+            ask.response(Gtk.ResponseType.OK)
+            return False
+
+        GLib.timeout_add(200, poll)
+        ask.run()
+        ask.destroy()
+        job.join()
+        return result[0]
+
+    def switch_to(self, what, on):
+        """Lowering a protection waits for a gesture on real hardware."""
+        command = ["sudo", "-n", "/usr/local/sbin/lethe-switch", what, "on" if on else "off"]
+        if on == (what == "typing"):  # raising a protection
+            done = subprocess.run(command, capture_output=True, text=True)
+        else:
+            done = self.by_hand(command)
+        if done.returncode == 0 and what == "mic":
+            subprocess.run(["systemctl", "--user", "restart", "wireplumber", "pipewire", "pipewire-pulse"])
+        return done.returncode == 0, done.stderr.strip()
+
+    def press(self, command, name):
+        if command == ["lethe-lock"]:
+            subprocess.Popen(command)
+            return
+        done = subprocess.run(command, capture_output=True, text=True, timeout=30)
+        ui.message(self.win, "Done" if done.returncode == 0 else "Could not do it",
+                   (done.stdout + done.stderr).strip() or name)
+
+    # ---- bridges ----
+    def bridges(self):
+        box = page("Bridges", "For networks that block Tor. Paste obfs4 lines from bridges.torproject.org, "
+                              "or use the built-in ones.")
+        self.lines = Gtk.TextView(wrap_mode=Gtk.WrapMode.CHAR, monospace=True, left_margin=8, top_margin=6)
+        scroll = Gtk.ScrolledWindow(vexpand=True, min_content_height=160, shadow_type=Gtk.ShadowType.IN)
+        scroll.add(self.lines)
+        box.add(scroll)
+        row = Gtk.Box(spacing=10, halign=Gtk.Align.END)
+        row.add(ui.button("No bridges", lambda: self.set_bridges("--none")))
+        row.add(ui.button("Use built-in", lambda: self.set_bridges("--builtin")))
+        row.add(ui.button("Use these", lambda: self.set_bridges(None), suggested=True))
+        box.add(row)
+        return box
+
+    def set_bridges(self, choice):
+        command = ["sudo", "-n", "/usr/local/sbin/lethe-bridges"]
+        if choice:
+            done = self.by_hand(command + [choice])
+        else:
+            buffer = self.lines.get_buffer()
+            done = self.by_hand(command, buffer.get_text(*buffer.get_bounds(), False))
+        if done.returncode:
+            ui.message(self.win, "Bridges not changed", done.stderr.strip())
+        else:
+            ui.message(self.win, "Saved", "Tor is reconnecting.")
+
+    # ---- sign-in page ----
+    def portal(self):
+        box = page("Wi-Fi sign-in page", "Some networks make you sign in first. That page opens without Tor, so the "
+                                         "network sees your real address. Use it only to get online, then close it. "
+                                         "It works only in the “restricted network” boot entry.")
+        self.portal_button = ui.button("Open without Tor", self.open_portal)
+        self.portal_button.set_halign(Gtk.Align.START)
+        box.add(self.portal_button)
+        return box
+
+    def open_portal(self):
+        if not ui.confirm(self.win, "Open a sign-in page without Tor?",
+                          "This browser shows the network your real address. After pressing Open, hold both "
+                          "Shift keys (or the right mouse button for 5 seconds).", "Open"):
+            return
+        self.portal_button.set_sensitive(False)
+
+        def done(result):
+            self.portal_button.set_sensitive(True)
+            if result.returncode:
+                ui.message(self.win, "Cannot open it", result.stderr.strip()[-500:])
+
+        ui.in_background(lambda: subprocess.run(["lethe-box", "portal"], capture_output=True, text=True), done)
+
+    # ---- about ----
+    def about(self):
+        try:
+            days = int((time.time() - int(open("/etc/lethe-build").read())) // 86400)
+            age = f"This image is {days} days old. Security fixes arrive only with a new image."
+        except (OSError, ValueError):
+            age = "The age of this image is unknown."
+        return page("Lethe", age)
+
+
+first = sys.argv[1] if len(sys.argv) > 1 and sys.argv[1] in PAGES else "tor"
+Settings(first)
+Gtk.main()

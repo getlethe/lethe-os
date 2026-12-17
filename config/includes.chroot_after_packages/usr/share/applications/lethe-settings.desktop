@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=Lethe Settings
+Comment=Tor, privacy, bridges, sign-in page
+Exec=lethe-settings
+Icon=preferences-system
+Categories=System;Settings;

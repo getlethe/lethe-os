@@ -1,0 +1,78 @@
+#!/bin/sh
+set -e
+systemctl enable nftables.service tor.service lethe-onionfilter.service usbguard.service
+# A profile that does not compile would leave the browser unconfined.
+apparmor_parser --skip-kernel-load --skip-cache /etc/apparmor.d/lethe-tor-browser
+useradd --system --no-create-home --shell /usr/sbin/nologin clearnet
+chown root:root /etc/sudoers.d/lethe-network
+chmod 0440 /etc/sudoers.d/lethe-network
+chmod 0755 /usr/local/sbin/lethe-bridges /usr/local/sbin/lethe-clock /usr/local/sbin/lethe-portal /usr/local/sbin/lethe-torstate
+chmod 0644 /etc/tor/bridges.d/00-none.conf
+visudo -cf /etc/sudoers.d/lethe-network
+# Nothing updates, syncs time or announces itself in the background.
+systemctl mask apt-daily.timer apt-daily-upgrade.timer apt-daily.service apt-daily-upgrade.service \
+	man-db.timer swap.target systemd-timesyncd.service
+chown root:root /etc/sudoers.d/lethe-vault
+chmod 0440 /etc/sudoers.d/lethe-vault
+chmod 0755 /usr/local/sbin/lethe-vault /usr/local/bin/tor-browser /usr/local/bin/lethe-tor-status /usr/local/bin/lethe-gui /usr/lib/systemd/system-shutdown/lethe-wipe
+# A ruleset that does not parse would leave the system with no network.
+# Cross-builds emulate the CPU without netlink, so nft cannot run there.
+if nft list tables >/dev/null 2>&1; then nft -c -f /etc/nftables.conf; fi
+glib-compile-schemas /usr/share/glib-2.0/schemas
+rsvg-convert -w 192 -h 192 /usr/share/icons/hicolor/scalable/apps/lethe.svg -o /usr/share/plymouth/themes/lethe/mark.png
+chmod 0755 /usr/local/share/lethe-eject
+# Built into the image already; rebuilding them at every boot reads the whole stick.
+ldconfig
+systemctl mask ldconfig.service systemd-journal-catalog-update.service
+# There is no network until Wi-Fi is joined, and Tor copes with it appearing later.
+systemctl mask NetworkManager-wait-online.service
+chmod 0755 /etc/initramfs-tools/hooks/zz-lethe-trim /usr/local/bin/lethe-prefetch
+chmod 0755 /usr/local/sbin/lethe-mnemosyne /usr/local/bin/lethe-mnemosyne-gui
+chown root:root /etc/sudoers.d/lethe-mnemosyne
+chmod 0440 /etc/sudoers.d/lethe-mnemosyne
+visudo -cf /etc/sudoers.d/lethe-mnemosyne
+chmod 0755 /usr/local/bin/lethe-edit /usr/local/bin/lethe-view /usr/local/bin/lethe-shot \
+	/usr/local/bin/lethe-clean /usr/local/bin/lethe-settings
+chmod 0755 /usr/local/sbin/lethe-confirm /usr/local/sbin/lethe-login /usr/local/sbin/lethe-portal \
+	/usr/local/bin/lethe-box /usr/local/bin/lethe-clip /usr/local/lib/lethe/office
+systemctl enable lethe-login.service
+# Programs that open strangers' files start sandboxed from the menu and on double-click.
+python3 -I /usr/local/lib/lethe/box-desktops.py
+if command -v update-desktop-database >/dev/null; then update-desktop-database -q /usr/local/share/applications; fi
+visudo -cf /etc/sudoers.d/lethe-network
+chmod 0755 /usr/local/bin/lethe-files /usr/local/bin/lethe-archive /usr/local/bin/lethe-sound \
+	/usr/local/bin/lethe-wifi /usr/local/bin/lethe-wifi-status
+# The only ways out of a session are restart and shut down; both wipe it.
+systemctl mask sleep.target suspend.target hibernate.target hybrid-sleep.target suspend-then-hibernate.target
+dpkg-divert --rename --add /usr/bin/xfce4-session-logout
+ln -s /usr/local/bin/lethe-gui /usr/bin/xfce4-session-logout
+# Locking (lid, menu) only once a password was chosen this session.
+dpkg-divert --rename --add /usr/bin/xflock4
+printf '#!/bin/sh\nexec /usr/local/bin/lethe-lock --quiet\n' > /usr/bin/xflock4
+chmod 0755 /usr/bin/xflock4
+chmod 0755 /usr/local/bin/lethe-lock /usr/local/bin/lethe-clip /usr/local/sbin/lethe-switch \
+	/usr/local/sbin/lethe-jitter /usr/local/sbin/lethe-onionfilter /usr/local/sbin/lethe-hands
+chown root:root /etc/sudoers.d/lethe-switch
+chmod 0440 /etc/sudoers.d/lethe-switch
+visudo -cf /etc/sudoers.d/lethe-switch
+# Devices present at boot stay; later ones follow the rules.
+sed -i -e 's/^PresentDevicePolicy=.*/PresentDevicePolicy=allow/' -e 's/^PresentControllerPolicy=.*/PresentControllerPolicy=allow/' \
+	-e 's/^ImplicitPolicyTarget=.*/ImplicitPolicyTarget=block/' /etc/usbguard/usbguard-daemon.conf
+grep -q '^PresentDevicePolicy=allow' /etc/usbguard/usbguard-daemon.conf
+# Only root may talk to the daemon: the default also lets the plugdev group, which the user is in.
+sed -i -e 's/^IPCAllowedUsers=.*/IPCAllowedUsers=root/' -e 's/^IPCAllowedGroups=.*/IPCAllowedGroups=root/' /etc/usbguard/usbguard-daemon.conf
+grep -q '^IPCAllowedGroups=root$' /etc/usbguard/usbguard-daemon.conf
+chmod 0600 /etc/usbguard/rules.conf
+echo 'NoDisplay=true' >> /usr/share/applications/xfce4-session-logout.desktop
+# Name the system Lethe. ID stays "debian" so that tools keep working.
+sed -i -e 's/^PRETTY_NAME=.*/PRETTY_NAME="Lethe"/' -e 's/^NAME=.*/NAME="Lethe"/' -e '/_URL=/d' /usr/lib/os-release
+ln -sfn ../usr/lib/os-release /etc/os-release
+echo 'Lethe \\n \\l' > /etc/issue
+echo 'Lethe' > /etc/issue.net
+: > /etc/motd
+# The wallpaper chooser shows only our two.
+find /usr/share/backgrounds/xfce -type f ! -name xfce-x.svg ! -name far-shore.svg -delete
+echo FRAMEBUFFER=y > /etc/initramfs-tools/conf.d/splash
+plymouth-set-default-theme lethe
+update-initramfs -u
+visudo -cf /etc/sudoers.d/lethe-vault

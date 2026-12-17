@@ -1,0 +1,15 @@
+[Unit]
+# Debian's apparmor.service skips live systems. Load just our own profile.
+Description=Confine Tor and Tor Browser
+ConditionSecurity=apparmor
+After=local-fs.target
+Before=tor@default.service display-manager.service systemd-user-sessions.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/sbin/apparmor_parser --replace --skip-cache /etc/apparmor.d/lethe-tor-browser
+ExecStart=/usr/sbin/apparmor_parser --replace --skip-cache /etc/apparmor.d/system_tor
+
+[Install]
+WantedBy=multi-user.target

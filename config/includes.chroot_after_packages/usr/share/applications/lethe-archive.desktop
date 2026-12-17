@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Archives
+Comment=
+Exec=lethe-box archive %f
+Icon=package-x-generic
+Categories=Utility;Archiving;
+MimeType=application/zip;application/x-tar;application/x-compressed-tar;application/x-bzip-compressed-tar;application/x-xz-compressed-tar;application/gzip;application/x-bzip2;application/x-xz;

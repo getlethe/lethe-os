@@ -1,0 +1,9 @@
+#!/bin/sh
+# Returns success only once a person at the keyboard agrees. One request at a time,
+# so a program cannot queue its own behind yours and share your gesture.
+PATH=/usr/sbin:/usr/bin:/sbin:/bin
+mkdir -p /run/lethe
+exec 9>/run/lethe/confirm.lock
+flock -n 9 || { echo "another confirmation is waiting; if you did not ask, restart" >&2; exit 1; }
+echo "Confirm on this computer: hold both Shift keys, or the right mouse button for 5 seconds." >&2
+/usr/local/sbin/lethe-hands || { echo "not confirmed on the keyboard or mouse" >&2; exit 1; }

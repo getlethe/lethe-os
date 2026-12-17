@@ -1,0 +1,42 @@
+abi <abi/4.0>,
+include <tunables/global>
+
+# firefox.real is the program; Browser/firefox is only a shell wrapper around it.
+profile lethe-tor-browser /home/*/tor-browser/Browser/firefox.real flags=(attach_disconnected) {
+  include <abstractions/base>
+  include <abstractions/fonts>
+  include <abstractions/X>
+  include <abstractions/freedesktop.org>
+  include <abstractions/user-tmp>
+
+  network inet stream,
+  network inet6 stream,
+  network unix,
+  unix,
+  signal (send, receive) peer=lethe-tor-browser,
+  signal (receive) peer=unconfined,
+  ptrace (trace, read) peer=lethe-tor-browser,
+
+  # Its own content sandbox needs user namespaces.
+  userns,
+  capability sys_admin,
+  capability sys_chroot,
+
+  /run/lethe-socks/socks rw,
+  owner @{HOME}/tor-browser/ r,
+  owner @{HOME}/tor-browser/** rwmklix,
+
+  /etc/** r,
+  /usr/share/** r,
+  /usr/lib/** mr,
+  /usr/local/share/** r,
+  deny /etc/lethe-build r,
+  @{PROC}/** r,
+  owner @{PROC}/@{pid}/{uid_map,gid_map,setgroups,oom_score_adj} w,
+  /dev/shm/ r,
+  owner /dev/shm/** rwkl,
+  owner /run/user/*/ r,
+  owner /run/user/*/** rwk,
+  owner @{HOME}/.Xauthority r,
+  owner @{HOME}/.config/gtk-3.0/** r,
+}

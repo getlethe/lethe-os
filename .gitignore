@@ -1,0 +1,21 @@
+# images and build output
+*.iso
+*.iso.sha256
+*.iso.sig
+*.img
+*.qcow2
+build-vm/
+usb-backup/
+
+# keys and local state
+key
+*.key
+*.pem
+known_hosts
+.claude/
+.DS_Store
+__pycache__/
+
+# design scratch
+design/logo/work/
+design/out/*.png

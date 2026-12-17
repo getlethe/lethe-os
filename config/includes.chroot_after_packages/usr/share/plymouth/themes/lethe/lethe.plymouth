@@ -1,0 +1,8 @@
+[Plymouth Theme]
+Name=Lethe
+Description=A drop into still water
+ModuleName=script
+
+[script]
+ImageDir=/usr/share/plymouth/themes/lethe
+ScriptFile=/usr/share/plymouth/themes/lethe/lethe.script
