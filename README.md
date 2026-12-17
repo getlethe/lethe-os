@@ -1,6 +1,64 @@
-# Lethe Live
+<p align="center">
+  <img src="docs/img/banner.svg" alt="Lethe" width="620">
+</p>
 
-An amnesic Debian 13 live system: runs from RAM, sends traffic only through Tor.
+<p align="center"><b>An amnesic Debian 13 live system. It runs from RAM, sends everything through Tor, and forgets when you shut down.</b></p>
+
+<p align="center">
+  <img alt="Debian 13" src="https://img.shields.io/badge/Debian-13-a81d33?style=flat-square">
+  <img alt="Tor only" src="https://img.shields.io/badge/network-Tor_only-7d4698?style=flat-square">
+  <img alt="Runs in RAM" src="https://img.shields.io/badge/storage-RAM_only-4fd0c4?style=flat-square">
+  <img alt="Not audited" src="https://img.shields.io/badge/security_audit-none-lightgrey?style=flat-square">
+</p>
+
+> **Not audited.** Lethe is a personal project. If your safety depends on it, use [Tails](https://tails.net). See [Limits](#limits) and [What Lethe does not stop](#what-lethe-does-not-stop).
+
+<p align="center">
+  <img src="docs/img/clean-desktop.png" alt="The Lethe desktop" width="760">
+</p>
+
+## What you get
+
+| | |
+|---|---|
+| **Tor only** | The firewall drops everything except Tor (DHCP aside). DNS goes through Tor. Programs that try to go around it get nothing. |
+| **Leaves no trace** | Runs from RAM, no swap. Restart or Shut down erases the session, and pulling the stick wipes and powers off. |
+| **Sealed-off programs** | Tor Browser, documents, media, pictures, office files and archives each run on a screen of their own and see only a few folders. |
+| **Its own apps** | Files, Archives, Wi-Fi, Sound, Text Editor, Pictures, Screenshot, Metadata Cleaner, Settings. |
+| **Mnemosyne** | Optional encrypted vault for passwords, notes and Wi-Fi networks that survive a restart. Argon2id and XChaCha20-Poly1305. |
+| **Hard to fool** | Turning off a protection needs both Shift keys or a held right mouse button. Programs cannot fake that. |
+| **Random hardware address** | The real MAC address is never sent. |
+
+<table>
+  <tr>
+    <td width="50%"><img src="docs/img/bootmenu.png" alt="Boot menu"><br><sub><b>Boot menu.</b> Nothing is remembered. The menu waits for your choice.</sub></td>
+    <td width="50%"><img src="docs/img/desktop.png" alt="Tor Browser"><br><sub><b>Tor Browser.</b> Sealed off, with a connection only into Tor.</sub></td>
+  </tr>
+  <tr>
+    <td><img src="docs/img/ip-dialog.png" alt="Your Tor address"><br><sub><b>Your Tor address.</b> Click the Tor icon in the top bar.</sub></td>
+    <td><img src="docs/img/privacy.png" alt="Privacy settings"><br><sub><b>Privacy.</b> USB, camera, microphone and typing rhythm.</sub></td>
+  </tr>
+  <tr>
+    <td><img src="docs/img/lethe-files.png" alt="Files"><br><sub><b>Files.</b> Our own file manager. It never mounts drives by itself.</sub></td>
+    <td><img src="docs/img/power-dialog.png" alt="End this session"><br><sub><b>End this session.</b> The only choices are Restart and Shut down. Both erase it.</sub></td>
+  </tr>
+</table>
+
+<sub>Screenshots are from the arm64 test image.</sub>
+
+## Get started
+
+You need a USB stick (it is erased) and a computer. 8 GB of RAM is comfortable.
+
+**1. Build or get the image.** See [Build](#build). The result is `lethe-amd64.iso` and a `.sha256` file.
+
+**2. Write it to the stick.** On a Mac, open **Lethe Flasher**: pick the stick, confirm, type your password once. It writes, checks what it wrote, and closes itself. Or from a terminal:
+
+    sudo /bin/sh scripts/flash.sh /dev/diskN
+
+`diskN` is the stick, shown by `diskutil list external physical`. **This erases the whole stick.** On Linux use `dd` or balenaEtcher.
+
+**3. Boot it.** Pick the stick in your computer's boot menu, then **Lethe** in Lethe's own menu. Laptop keyboard dead? Try the **keyboard fix** entry. If it won't start, turn Secure Boot off.
 
 ## Build
 
@@ -13,7 +71,7 @@ On an Apple Silicon Mac (uses a local Debian VM):
 
 On Debian 13, as root: `ARCH=amd64 ./build.sh`.
 
-Write the ISO to a USB stick with `dd` or balenaEtcher. This erases the stick.
+The image is written to the stick as described in [Get started](#get-started).
 
 ## Use
 
@@ -123,3 +181,15 @@ Lethe asks for the passphrase at login once something is saved.
 The test boots the ISO, captures every packet, dumps RAM after shutdown, and
 checks that a fake host disk is unchanged. It covers the arm64 image only.
 `TEST=1` adds a root serial console: never ship such an image.
+
+## Project layout
+
+| Path | What is in it |
+|---|---|
+| `config/` | The live-build configuration: package list, files copied into the system, boot menu, and build hooks |
+| `config/includes.chroot_after_packages/usr/local/` | Lethe's own programs and system scripts |
+| `scripts/` | `vm.sh` (build VM), `flash.sh` and the Flasher, `sign.sh`, `verify-stick.sh` |
+| `test/` | Boot tests that run the image in QEMU |
+| `design/` | Logo, wallpapers and their sources |
+| `docs/img/` | Images used by this page |
+
